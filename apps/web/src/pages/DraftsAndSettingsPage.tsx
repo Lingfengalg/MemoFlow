@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isTauriRuntime, memoApi, newOpId } from '../lib/api';
+import { isMobileRuntime, isTauriRuntime, memoApi, newOpId } from '../lib/api';
 import type {
   AppSettings,
   EngineStatus,
@@ -36,6 +36,7 @@ export function DraftsAndSettingsPage({
     pluginStatus: string;
     installScope: string;
     uninstallPreservesData: boolean;
+    platform?: string;
   } | null>(null);
 
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
@@ -791,27 +792,35 @@ export function DraftsAndSettingsPage({
               备份包含 SQLite 一致快照与全部引用的 PDF、公式裁图并校验 SHA-256。恢复仅允许指向空目录，绝不覆盖当前工作库。
             </p>
             <div className="flex flex-wrap items-center gap-4 pt-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleBackup()}
-                className="mf-btn px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium cursor-pointer"
-              >
-                创建一致备份
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleRestore()}
-                className="mf-btn type-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent-ink)] hover:underline underline-offset-4 cursor-pointer"
-              >
-                校验并恢复到空目录
-              </button>
+              {!isMobileRuntime() && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleBackup()}
+                    className="mf-btn px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium cursor-pointer"
+                  >
+                    创建一致备份
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleRestore()}
+                    className="mf-btn type-sm font-medium text-[var(--ink-primary)] hover:text-[var(--accent-ink)] hover:underline underline-offset-4 cursor-pointer"
+                  >
+                    校验并恢复到空目录
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleExportMarkdown()}
-                className="mf-btn type-sm font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline underline-offset-4 cursor-pointer"
+                className={
+                  isMobileRuntime()
+                    ? 'mf-btn px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium cursor-pointer'
+                    : 'mf-btn type-sm font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline underline-offset-4 cursor-pointer'
+                }
               >
                 导出可读 Markdown
               </button>
@@ -863,7 +872,11 @@ export function DraftsAndSettingsPage({
                 </label>
                 <label className="flex items-center justify-between gap-4 py-2 border-t border-[var(--line-hairline)] cursor-pointer">
                   <div>
-                    <div className="font-medium text-[var(--ink-primary)]">登录 Windows 时自动启动（仅当前用户）</div>
+                    <div className="font-medium text-[var(--ink-primary)]">
+                      {desktopPrefs.platform === 'linux'
+                        ? '登录 Linux 桌面会话时自动启动（XDG 当前用户）'
+                        : '登录系统时自动启动（仅当前用户）'}
+                    </div>
                     <div className="text-[var(--ink-secondary)]">无需管理员权限，自动以托盘模式启动。</div>
                   </div>
                   <input
@@ -875,9 +888,13 @@ export function DraftsAndSettingsPage({
                   />
                 </label>
               </div>
+            ) : isMobileRuntime() ? (
+              <p className="type-sm text-[var(--ink-tertiary)]">
+                当前为 Android 离线端（IndexedDB 本地持久存储 + FSRS-6 确定性算法）。请在「自部署同步」标签页连接你的 VPS 与桌面端多端收敛。
+              </p>
             ) : (
               <p className="type-sm text-[var(--ink-tertiary)]">
-                当前为浏览器开发预览模式；系统托盘与当前用户开机自启开关在 Windows 桌面安装包中自动启用。
+                当前为浏览器开发预览模式；系统托盘与当前用户开机自启开关在 Windows / Linux 原生桌面安装包中自动启用。
               </p>
             )}
           </section>

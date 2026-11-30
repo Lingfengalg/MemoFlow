@@ -15,5 +15,8 @@
     "@memoflow/db": "*",
     "fastify": "5.12.8",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@memoflow/mobile-engine": "*"
   }
 }

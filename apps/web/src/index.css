@@ -118,6 +118,14 @@
   font-variant-numeric: tabular-nums;
 }
 
+.mf-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.mf-safe-bottom {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+}
+
 .no-scrollbar {
   scrollbar-width: none;
   -ms-overflow-style: none;

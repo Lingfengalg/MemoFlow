@@ -14,19 +14,23 @@
   "scripts": {
     "build:core": "npm --workspace @memoflow/core run build",
     "build:db": "npm --workspace @memoflow/db run build",
+    "build:mobile-engine": "npm --workspace @memoflow/mobile-engine run build",
     "build:server": "npm --workspace @memoflow/server run build",
     "build:server:bundle": "npm --workspace @memoflow/server run bundle",
     "build:web": "npm --workspace @memoflow/web run build",
+    "build:web:mobile": "npm --workspace @memoflow/web run build:mobile",
     "build:plugin": "npm --workspace @memoflow/agy-plugin run build",
     "pack:plugin": "npm run build:plugin && node scripts/pack-agy-plugin.mjs",
-    "build": "npm run build:core && npm run build:db && npm run build:server && npm run build:web && npm run build:plugin",
+    "build": "npm run build:core && npm run build:db && npm run build:mobile-engine && npm run build:server && npm run build:web && npm run build:plugin",
     "test:core": "npm --workspace @memoflow/core run test",
     "test:db": "npm --workspace @memoflow/db run test",
     "test:server": "npm --workspace @memoflow/server run test",
-    "test": "npm run build:core && npm run build:db && npm run build:server && npm run test:core && npm run test:db && npm run test:server",
+    "test": "npm run build:core && npm run build:db && npm run build:mobile-engine && npm run build:server && npm run test:core && npm run test:db && npm run test:server",
     "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
     "desktop:dev": "npm --workspace @memoflow/desktop run tauri:dev",
-    "desktop:build": "npm run build:core && npm run build:db && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build"
+    "desktop:build": "npm run build:core && npm run build:db && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build",
+    "desktop:build:linux": "npm run build:core && npm run build:db && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build:linux",
+    "android:sync": "npm run build:core && npm run build:mobile-engine && npm run build:web:mobile && npm --workspace @memoflow/android run sync"
   },
   "devDependencies": {
     "@types/node": "24.19.4",

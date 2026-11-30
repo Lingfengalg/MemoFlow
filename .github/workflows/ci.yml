@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  node-tests-and-builds:
+    name: Node 24 Tests & Web/Mobile Builds (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Build all packages & run test suites (Core + DB + Server + 3-Way Android Sync)
+        run: |
+          npm run build
+          npm run build:web:mobile
+          npm run test
+
+      - name: Verify Antigravity MCP plugin & VPS sync server CLI
+        run: |
+          npm run build:server:bundle
+          npm run pack:plugin
+          node scripts/verify-phase2-mcp.mjs
+          node scripts/verify-phase3-vps-cli.mjs
+
+  rust-desktop-check:
+    name: Tauri Rust Check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            patchelf
+
+      - name: Prepare sidecar & cargo check
+        run: |
+          npm install
+          npm run build:core
+          npm run build:db
+          npm run build:server:bundle
+          npm run build:web
+          npm run prepare:sidecar
+          cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml

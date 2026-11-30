@@ -54,17 +54,21 @@ function memoFlowDevPreviewProxy(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), tailwindcss(), memoFlowDevPreviewProxy()],
-  clearScreen: false,
-  server: {
-    host: '127.0.0.1',
-    port: 5173,
-    strictPort: true,
-  },
-  build: {
-    target: 'es2022',
-    outDir: 'dist',
-    emptyOutDir: true,
-  },
+export default defineConfig(({ mode }) => {
+  const isMobile = mode === 'mobile';
+  return {
+    base: isMobile ? './' : '/',
+    plugins: [react(), tailwindcss(), memoFlowDevPreviewProxy()],
+    clearScreen: false,
+    server: {
+      host: '127.0.0.1',
+      port: 5173,
+      strictPort: true,
+    },
+    build: {
+      target: 'es2022',
+      outDir: isMobile ? 'dist-mobile' : 'dist',
+      emptyOutDir: true,
+    },
+  };
 });

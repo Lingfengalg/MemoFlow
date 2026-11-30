@@ -1,4 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
+import {
+  mobileApiCall,
+  mobileFetchBlobBase64,
+  mobileFetchDocumentBytes,
+  mobilePickAndImportDocument,
+} from './mobile-bridge';
 import type {
   AppSettings,
   ChapterItem,
@@ -20,6 +26,14 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export function isMobileRuntime(): boolean {
+  if (isTauriRuntime()) return false;
+  const hasCapacitor =
+    typeof window !== 'undefined' &&
+    Boolean((window as unknown as { Capacitor?: unknown }).Capacitor);
+  return hasCapacitor || import.meta.env.MODE === 'mobile';
+}
+
 export function newOpId(prefix = 'op'): string {
   const rand = crypto.getRandomValues(new Uint8Array(8));
   const hex = Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -38,6 +52,9 @@ export async function apiCall<T>(
       body: body === undefined ? null : body,
     });
   }
+  if (isMobileRuntime()) {
+    return mobileApiCall<T>(method, path, body);
+  }
   if (import.meta.env.DEV) {
     const res = await fetch(`/__dev_api${path}`, {
       method,
@@ -49,7 +66,7 @@ export async function apiCall<T>(
     }
     return (await res.json()) as T;
   }
-  throw new Error('请在 MemoFlow 原生桌面应用中运行（受限 IPC 仅通过 Tauri Rust 桥提供）。');
+  throw new Error('请在 MemoFlow 原生桌面或 Android 应用中运行。');
 }
 
 export const memoApi = {
@@ -100,25 +117,35 @@ export const memoApi = {
     apiCall<{ documentId: string; lastPage: number }>('PUT', `/api/documents/${encodeURIComponent(id)}/reader-state`, {
       lastPage,
     }),
-  pickAndImportDocument: (trackId?: string | null) =>
-    invoke<{ cancelled?: boolean; result?: DocumentItem }>('pick_and_import_document', {
+  pickAndImportDocument: (trackId?: string | null) => {
+    if (isMobileRuntime()) {
+      return mobilePickAndImportDocument(trackId) as Promise<{ cancelled?: boolean; result?: DocumentItem }>;
+    }
+    return invoke<{ cancelled?: boolean; result?: DocumentItem }>('pick_and_import_document', {
       trackId: trackId ?? null,
       opId: newOpId('doc'),
-    }),
+    });
+  },
   fetchDocumentBytes: async (docId: string): Promise<Uint8Array> => {
     if (isTauriRuntime()) {
       const ab = await invoke<ArrayBuffer>('engine_fetch_document_bytes', { docId });
       return new Uint8Array(ab);
     }
+    if (isMobileRuntime()) {
+      return mobileFetchDocumentBytes(docId);
+    }
     if (import.meta.env.DEV) {
       const res = await fetch(`/__dev_api/api/documents/${encodeURIComponent(docId)}/file`);
       return new Uint8Array(await res.arrayBuffer());
     }
-    throw new Error('Document streaming requires Tauri runtime');
+    throw new Error('Document streaming requires MemoFlow native runtime');
   },
   fetchBlobBase64: async (sha256: string): Promise<string> => {
     if (isTauriRuntime()) {
       return invoke<string>('engine_fetch_blob_base64', { sha256 });
+    }
+    if (isMobileRuntime()) {
+      return mobileFetchBlobBase64(sha256);
     }
     if (import.meta.env.DEV) {
       const res = await fetch(`/__dev_api/api/blobs/${encodeURIComponent(sha256)}`);
@@ -127,7 +154,7 @@ export const memoApi = {
       for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
       return btoa(bin);
     }
-    throw new Error('Blob fetch requires Tauri runtime');
+    throw new Error('Blob fetch requires MemoFlow native runtime');
   },
 
   listAnchors: (documentId?: string, pageNumber?: number) => {
@@ -277,6 +304,7 @@ export const memoApi = {
       pluginStatus: string;
       installScope: string;
       uninstallPreservesData: boolean;
+      platform?: string;
     }>('get_desktop_prefs'),
   setDesktopPrefs: (input: { closeToTray?: boolean; autoStart?: boolean }) =>
     invoke<{
@@ -286,6 +314,7 @@ export const memoApi = {
       pluginStatus: string;
       installScope: string;
       uninstallPreservesData: boolean;
+      platform?: string;
     }>('set_desktop_prefs', input),
   exportBundle: () => apiCall<unknown>('GET', '/api/export/bundle'),
   exportMarkdownPreview: () =>

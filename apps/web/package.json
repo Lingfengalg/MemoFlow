@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite --port 5173 --strictPort",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "build:mobile": "tsc -p tsconfig.json --noEmit && vite build --mode mobile",
     "preview": "vite preview --port 4173"
   },
   "dependencies": {
     "@memoflow/core": "*",
+    "@memoflow/mobile-engine": "*",
     "@tauri-apps/api": "2.13.0",
     "katex": "0.19.1",
     "lucide-react": "1.84.0",

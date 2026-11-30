@@ -5,10 +5,20 @@ node_modules/
 
 # Build outputs
 dist/
+dist-mobile/
 dist-bundle/
 dist-plugin/
 build/
 *.tsbuildinfo
+
+# Android / Capacitor build artifacts
+apps/android/android/.gradle/
+apps/android/android/local.properties
+apps/android/android/app/src/main/assets/public/
+apps/android/android/*.iml
+*.apk
+*.aab
+*.keystore
 
 # Rust / Tauri
 apps/desktop/src-tauri/target/

@@ -99,7 +99,7 @@ const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion
 const AUTOSTART_VALUE_NAME: &str = "MemoFlow";
 
 #[cfg(windows)]
-fn is_windows_autostart_enabled() -> bool {
+fn is_autostart_enabled() -> bool {
     let mut cmd = Command::new("reg");
     cmd.args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_VALUE_NAME])
         .stdout(Stdio::null())
@@ -108,13 +108,32 @@ fn is_windows_autostart_enabled() -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-#[cfg(not(windows))]
-fn is_windows_autostart_enabled() -> bool {
+#[cfg(target_os = "linux")]
+fn linux_autostart_desktop_path() -> Option<PathBuf> {
+    if let Ok(xdg_cfg) = env::var("XDG_CONFIG_HOME") {
+        if !xdg_cfg.trim().is_empty() {
+            return Some(PathBuf::from(xdg_cfg).join("autostart").join("memoflow.desktop"));
+        }
+    }
+    env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config").join("autostart").join("memoflow.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn is_autostart_enabled() -> bool {
+    linux_autostart_desktop_path()
+        .map(|p| p.exists())
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn is_autostart_enabled() -> bool {
     false
 }
 
 #[cfg(windows)]
-fn set_windows_autostart(enabled: bool) -> Result<bool, String> {
+fn set_autostart(enabled: bool) -> Result<bool, String> {
     if enabled {
         let exe = env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
         let launch_cmd = format!("\"{}\" --minimized", exe.to_string_lossy());
@@ -149,8 +168,31 @@ fn set_windows_autostart(enabled: bool) -> Result<bool, String> {
     }
 }
 
-#[cfg(not(windows))]
-fn set_windows_autostart(_enabled: bool) -> Result<bool, String> {
+#[cfg(target_os = "linux")]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    let desktop_path = linux_autostart_desktop_path()
+        .ok_or_else(|| "Cannot resolve XDG autostart directory (HOME unset)".to_string())?;
+    if enabled {
+        let exe = env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
+        if let Some(parent) = desktop_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Failed to create autostart dir: {e}"))?;
+        }
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=MemoFlow\nComment=MemoFlow Progressive Learning Workspace\nExec=\"{}\" --minimized\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            exe.to_string_lossy()
+        );
+        fs::write(&desktop_path, entry).map_err(|e| format!("Failed to write autostart desktop entry: {e}"))?;
+        Ok(true)
+    } else {
+        if desktop_path.exists() {
+            let _ = fs::remove_file(&desktop_path);
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn set_autostart(_enabled: bool) -> Result<bool, String> {
     Ok(false)
 }
 
@@ -180,8 +222,22 @@ fn resolve_data_dir() -> PathBuf {
             return PathBuf::from(trimmed);
         }
     }
-    if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
-        return PathBuf::from(local_app_data).join("MemoFlow");
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
+            return PathBuf::from(local_app_data).join("MemoFlow");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg_data) = env::var("XDG_DATA_HOME") {
+            if !xdg_data.trim().is_empty() {
+                return PathBuf::from(xdg_data).join("memoflow");
+            }
+        }
+        if let Ok(home) = env::var("HOME") {
+            return PathBuf::from(home).join(".memoflow");
+        }
     }
     env::temp_dir().join("MemoFlow")
 }
@@ -192,32 +248,54 @@ fn resolve_bundled_engine_paths() -> Result<(PathBuf, PathBuf), String> {
         .parent()
         .ok_or_else(|| "Failed to locate executable parent directory".to_string())?;
 
-    let installed_node = exe_dir.join("memoflow-node.exe");
-    let installed_entry = exe_dir.join("engine").join("engine.mjs");
-    if installed_node.exists() && installed_entry.exists() {
-        return Ok((installed_node, installed_entry));
-    }
+    let mut node_candidates: Vec<PathBuf> = Vec::new();
+    let mut entry_candidates: Vec<PathBuf> = Vec::new();
 
-    let triple_node = exe_dir.join("memoflow-node-x86_64-pc-windows-msvc.exe");
-    let resources_entry = exe_dir.join("resources").join("engine").join("engine.mjs");
-    if triple_node.exists() && installed_entry.exists() {
-        return Ok((triple_node, installed_entry));
-    }
-    if installed_node.exists() && resources_entry.exists() {
-        return Ok((installed_node, resources_entry));
-    }
-
-    if let Some(tauri_dir) = exe_dir.parent().and_then(|p| p.parent()) {
-        let dev_node = tauri_dir
-            .join("binaries")
-            .join("memoflow-node-x86_64-pc-windows-msvc.exe");
-        let dev_entry = tauri_dir
-            .join("resources")
-            .join("engine")
-            .join("engine.mjs");
-        if dev_node.exists() && dev_entry.exists() {
-            return Ok((dev_node, dev_entry));
+    #[cfg(windows)]
+    {
+        node_candidates.push(exe_dir.join("memoflow-node.exe"));
+        node_candidates.push(exe_dir.join("memoflow-node-x86_64-pc-windows-msvc.exe"));
+        node_candidates.push(exe_dir.join("memoflow-node-aarch64-pc-windows-msvc.exe"));
+        entry_candidates.push(exe_dir.join("engine").join("engine.mjs"));
+        entry_candidates.push(exe_dir.join("resources").join("engine").join("engine.mjs"));
+        if let Some(tauri_dir) = exe_dir.parent().and_then(|p| p.parent()) {
+            node_candidates.push(tauri_dir.join("binaries").join("memoflow-node-x86_64-pc-windows-msvc.exe"));
+            node_candidates.push(tauri_dir.join("binaries").join("memoflow-node-aarch64-pc-windows-msvc.exe"));
+            entry_candidates.push(tauri_dir.join("resources").join("engine").join("engine.mjs"));
         }
+    }
+
+    #[cfg(not(windows))]
+    {
+        // Standard Tauri Linux (.deb / .AppImage / portable / dev) layouts
+        node_candidates.push(exe_dir.join("memoflow-node"));
+        node_candidates.push(exe_dir.join("memoflow-node-x86_64-unknown-linux-gnu"));
+        node_candidates.push(exe_dir.join("memoflow-node-aarch64-unknown-linux-gnu"));
+        node_candidates.push(exe_dir.join("memoflow-node-aarch64-apple-darwin"));
+        node_candidates.push(exe_dir.join("memoflow-node-x86_64-apple-darwin"));
+
+        entry_candidates.push(exe_dir.join("engine").join("engine.mjs"));
+        entry_candidates.push(exe_dir.join("resources").join("engine").join("engine.mjs"));
+        if let Some(parent) = exe_dir.parent() {
+            // /usr/bin -> /usr/lib/MemoFlow/engine/engine.mjs (Tauri deb & AppImage)
+            entry_candidates.push(parent.join("lib").join("MemoFlow").join("engine").join("engine.mjs"));
+            entry_candidates.push(parent.join("lib").join("memoflow").join("engine").join("engine.mjs"));
+            entry_candidates.push(parent.join("lib").join("com.memoflow.desktop").join("engine").join("engine.mjs"));
+            entry_candidates.push(parent.join("share").join("memoflow").join("engine").join("engine.mjs"));
+            entry_candidates.push(parent.join("Resources").join("engine").join("engine.mjs"));
+        }
+        if let Some(tauri_dir) = exe_dir.parent().and_then(|p| p.parent()) {
+            node_candidates.push(tauri_dir.join("binaries").join("memoflow-node-x86_64-unknown-linux-gnu"));
+            node_candidates.push(tauri_dir.join("binaries").join("memoflow-node-aarch64-unknown-linux-gnu"));
+            entry_candidates.push(tauri_dir.join("resources").join("engine").join("engine.mjs"));
+        }
+    }
+
+    let found_node = node_candidates.into_iter().find(|p| p.exists());
+    let found_entry = entry_candidates.into_iter().find(|p| p.exists());
+
+    if let (Some(node), Some(entry)) = (found_node, found_entry) {
+        return Ok((node, entry));
     }
 
     Err(format!(
@@ -699,13 +777,14 @@ fn get_desktop_prefs(state: State<'_, AppBridgeState>) -> Result<Value, String> 
         .lock()
         .map(|g| g.close_to_tray)
         .unwrap_or(true);
-    let auto_start = is_windows_autostart_enabled();
+    let auto_start = is_autostart_enabled();
     let (plugin_installed, plugin_status) = detect_antigravity_plugin();
     Ok(serde_json::json!({
         "closeToTray": close_to_tray,
         "autoStart": auto_start,
         "pluginInstalled": plugin_installed,
         "pluginStatus": plugin_status,
+        "platform": env::consts::OS,
         "installScope": "currentUser",
         "uninstallPreservesData": true
     }))
@@ -726,7 +805,7 @@ fn set_desktop_prefs(
         save_desktop_prefs(&state.data_dir, &guard)?;
     }
     if let Some(auto) = auto_start {
-        set_windows_autostart(auto)?;
+        set_autostart(auto)?;
     }
     get_desktop_prefs(state)
 }

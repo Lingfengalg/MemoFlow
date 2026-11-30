@@ -6,7 +6,8 @@
   "scripts": {
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "tauri:build:linux": "tauri build --config src-tauri/tauri.linux.conf.json"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.0"

@@ -289,7 +289,7 @@ export function validateSyncEnvelope(envelope: SyncEnvelope): { ok: true } | { o
       reason: `Envelope exceeds MAX_MUTATIONS_PER_ENVELOPE (${SYNC_LIMITS.MAX_MUTATIONS_PER_ENVELOPE})`,
     };
   }
-  const byteLen = Buffer.byteLength(JSON.stringify(envelope), 'utf8');
+  const byteLen = new TextEncoder().encode(JSON.stringify(envelope)).byteLength;
   if (byteLen > SYNC_LIMITS.MAX_ENVELOPE_BYTES) {
     return {
       ok: false,

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Moon, Search, Sun } from 'lucide-react';
-import { isTauriRuntime, memoApi } from './lib/api';
+import { isMobileRuntime, isTauriRuntime, memoApi } from './lib/api';
 import type {
   ChapterItem,
   DocumentItem,
@@ -73,8 +73,8 @@ export function App() {
   }, [toast]);
 
   const refreshCore = useCallback(async () => {
-    if (!isTauriRuntime() && !import.meta.env.DEV) {
-      setBootError('请在 MemoFlow 原生桌面应用中打开（受限 IPC 仅通过 Tauri Rust 桥提供）。');
+    if (!isTauriRuntime() && !isMobileRuntime() && !import.meta.env.DEV) {
+      setBootError('请在 MemoFlow 原生桌面或 Android 应用中打开。');
       return;
     }
     try {
@@ -123,6 +123,47 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [searchOpen]);
 
+  // Android hardware back button handling in Capacitor WebView
+  useEffect(() => {
+    if (!isMobileRuntime()) return;
+    const capApp = (
+      window as unknown as {
+        Capacitor?: {
+          Plugins?: {
+            App?: {
+              addListener?: (
+                event: string,
+                cb: () => void,
+              ) => Promise<{ remove: () => void }> | { remove: () => void };
+              minimizeApp?: () => void;
+            };
+          };
+        };
+      }
+    ).Capacitor?.Plugins?.App;
+    if (!capApp?.addListener) return;
+    let handle: { remove: () => void } | null = null;
+    const reg = capApp.addListener('backButton', () => {
+      if (searchOpen) {
+        setSearchOpen(false);
+      } else if (tab !== 'dashboard') {
+        setTab('dashboard');
+      } else {
+        capApp.minimizeApp?.();
+      }
+    });
+    if (reg && 'then' in reg) {
+      void reg.then((h) => {
+        handle = h;
+      });
+    } else if (reg) {
+      handle = reg;
+    }
+    return () => {
+      handle?.remove();
+    };
+  }, [searchOpen, tab]);
+
   function handleSelectSearchHit(hit: SearchHit) {
     setSelectedTrackId(hit.track_id);
     setTab('tracks');
@@ -145,7 +186,7 @@ export function App() {
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex flex-col">
       {/* Compact architectural header; clean separation on scroll, zero nav scrollbars */}
       <header
-        className={`sticky top-0 z-30 transition-colors duration-200 ${
+        className={`sticky top-0 z-30 mf-safe-top transition-colors duration-200 ${
           scrolled
             ? 'bg-[var(--bg-header-scrolled)] backdrop-blur-sm border-b border-[var(--line-hairline)]'
             : 'bg-[var(--bg-header)] border-b border-transparent'
@@ -249,7 +290,7 @@ export function App() {
       </header>
 
       {/* Main Content Area */}
-      <main className={tab === 'reader' ? 'flex-1 flex flex-col' : 'flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
+      <main className={tab === 'reader' ? 'flex-1 flex flex-col mf-safe-bottom' : 'flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 mf-safe-bottom'}>
         {bootError ? (
           <div className="max-w-xl mx-auto mt-12 py-6 border-t border-b border-[var(--warn-line)] space-y-3">
             <h1 className="type-heading text-[var(--warn-ink)]">本机引擎连接异常</h1>

@@ -29,6 +29,9 @@ export function resolveDefaultDataDir(overrideDir?: string): string {
     const localAppData = process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local');
     return resolve(localAppData, 'MemoFlow');
   }
+  if (process.env.XDG_DATA_HOME && process.env.XDG_DATA_HOME.trim().length > 0) {
+    return resolve(process.env.XDG_DATA_HOME.trim(), 'memoflow');
+  }
   return resolve(homedir(), '.memoflow');
 }
 

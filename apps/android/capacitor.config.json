@@ -1,0 +1,19 @@
+{
+  "appId": "com.memoflow.android",
+  "appName": "MemoFlow",
+  "webDir": "../web/dist-mobile",
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#f6f7f4"
+  },
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "backgroundColor": "#f6f7f4"
+    }
+  }
+}

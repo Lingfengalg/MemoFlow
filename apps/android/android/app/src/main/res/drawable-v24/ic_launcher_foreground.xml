@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- MemoFlow Architectural Stacked Card + Emerald Monogram -->
+    <path
+        android:fillColor="#1b7a43"
+        android:pathData="M28,30 C28,26.69 30.69,24 34,24 L74,24 C77.31,24 80,26.69 80,30 L80,78 C80,81.31 77.31,84 74,84 L34,84 C30.69,84 28,81.31 28,78 Z" />
+    <path
+        android:fillColor="#f6f7f4"
+        android:pathData="M38,70 L38,38 L45.5,38 L54,53.5 L62.5,38 L70,38 L70,70 L63.5,70 L63.5,49.5 L56.2,62.5 L51.8,62.5 L44.5,49.5 L44.5,70 Z" />
+</vector>

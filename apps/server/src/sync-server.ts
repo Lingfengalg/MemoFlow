@@ -253,6 +253,26 @@ export async function startSyncServer(options: StartSyncServerOptions): Promise<
     forceCloseConnections: true,
   });
 
+  // Strict CORS allowlist exclusively for Capacitor Android / local WebView origins (Bearer auth only, no cookies)
+  const isAllowedClientOrigin = (origin: string | undefined): origin is string => {
+    if (!origin) return false;
+    return /^(https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?|capacitor:\/\/localhost|ionic:\/\/localhost)$/.test(origin);
+  };
+
+  server.addHook('onRequest', async (request, reply) => {
+    const origin = request.headers.origin;
+    if (isAllowedClientOrigin(origin)) {
+      reply.header('Access-Control-Allow-Origin', origin);
+      reply.header('Vary', 'Origin');
+      reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, HEAD, OPTIONS');
+      reply.header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Range');
+      reply.header('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Retry-After');
+    }
+    if (request.method === 'OPTIONS') {
+      return reply.code(204).send();
+    }
+  });
+
   // Public liveness probe: leaks zero paths, tokens, or counts
   server.get('/healthz', async () => ({ ok: true }));
 
