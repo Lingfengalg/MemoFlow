@@ -1,0 +1,35 @@
+{
+  "name": "memoflow",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.19.0 <25.0.0",
+    "npm": ">=11.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:core": "npm --workspace @memoflow/core run build",
+    "build:db": "npm --workspace @memoflow/db run build",
+    "build:server": "npm --workspace @memoflow/server run build",
+    "build:server:bundle": "npm --workspace @memoflow/server run bundle",
+    "build:web": "npm --workspace @memoflow/web run build",
+    "build:plugin": "npm --workspace @memoflow/agy-plugin run build",
+    "build": "npm run build:core && npm run build:db && npm run build:server && npm run build:web && npm run build:plugin",
+    "test:core": "npm --workspace @memoflow/core run test",
+    "test:db": "npm --workspace @memoflow/db run test",
+    "test:server": "npm --workspace @memoflow/server run test",
+    "test": "npm run build:core && npm run build:db && npm run build:server && npm run test:core && npm run test:db && npm run test:server",
+    "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
+    "desktop:dev": "npm --workspace @memoflow/desktop run tauri:dev",
+    "desktop:build": "npm run build:core && npm run build:db && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

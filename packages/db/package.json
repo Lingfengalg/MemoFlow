@@ -1,0 +1,21 @@
+{
+  "name": "@memoflow/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-migrations.mjs",
+    "test": "node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@memoflow/core": "*"
+  }
+}

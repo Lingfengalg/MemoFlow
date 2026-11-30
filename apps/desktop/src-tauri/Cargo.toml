@@ -1,0 +1,23 @@
+[package]
+name = "memoflow-desktop"
+version = "0.1.0"
+description = "MemoFlow progressive learning desktop shell"
+authors = ["MemoFlow"]
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["json"] }
+urlencoding = "2.1"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

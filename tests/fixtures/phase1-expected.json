@@ -1,0 +1,41 @@
+{
+  "fixtureVersion": "1.0.0",
+  "license": "CC0-1.0 / Synthetic MemoFlow Verification Fixture",
+  "studyTz": "Asia/Shanghai",
+  "cutoffHour": 4,
+  "timestamps": {
+    "createdAt": 1795910400000,
+    "beforeCutoff035959": 1795982399000,
+    "atCutoff040000": 1795982400000,
+    "sameMsDualReview": 1795996800000
+  },
+  "expectedStudyDays": {
+    "beforeCutoff035959": "2026-11-29",
+    "atCutoff040000": "2026-11-30"
+  },
+  "track": {
+    "id": "trk_fixture_cs",
+    "name": "计算机基础与线代夹具",
+    "slug": "fixture-cs-la"
+  },
+  "prerequisites": {
+    "topicA": { "id": "nod_topic_a", "title": "指针与数组退化边界", "initialStatus": "active" },
+    "topicB": { "id": "nod_topic_b", "title": "矩阵可逆性等价条件", "initialStatus": "active" },
+    "exercise": {
+      "id": "nod_ex_1",
+      "title": "手写矩阵转置与指针越界排查",
+      "sourceCodeRef": "P3372",
+      "initialStatus": "locked",
+      "prerequisites": ["nod_topic_a", "nod_topic_b"],
+      "expectedAfterOnlyAUnderstood": "locked",
+      "expectedAfterBothUnderstood": "active",
+      "expectedAfterAReopened": "active"
+    }
+  },
+  "searchProbes": [
+    { "query": "栈", "expectedBackend": "instr_fallback" },
+    { "query": "矩阵", "expectedBackend": "instr_fallback" },
+    { "query": "可逆性", "expectedBackend": "fts_trigram" },
+    { "query": "P3372", "expectedBackend": "fts_trigram" }
+  ]
+}

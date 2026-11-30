@@ -1,0 +1,19 @@
+{
+  "name": "@memoflow/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "bundle": "node scripts/bundle.mjs",
+    "start:local": "node dist/cli.js --mode=local",
+    "test": "node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@memoflow/core": "*",
+    "@memoflow/db": "*",
+    "fastify": "5.12.8",
+    "zod": "4.6.7"
+  }
+}
