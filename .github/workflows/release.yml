@@ -71,6 +71,7 @@ jobs:
             librsvg2-dev \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
+            pkg-config \
             patchelf
 
       - name: Install & build Linux Tauri (.deb + .AppImage)
@@ -87,6 +88,7 @@ jobs:
           cp apps/desktop/src-tauri/target/release/bundle/deb/*.deb release-artifacts/ || true
           cp apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage release-artifacts/ || true
           ls -la release-artifacts/
+          test -n "$(ls -A release-artifacts/)"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -102,11 +104,23 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+
+      - name: Ensure Android SDK 35 & Build Tools
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Build offline mobile web bundle & sync Capacitor Android
         run: |

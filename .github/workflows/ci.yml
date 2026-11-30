@@ -68,6 +68,7 @@ jobs:
             librsvg2-dev \
             libgtk-3-dev \
             libssl-dev \
+            pkg-config \
             patchelf
 
       - name: Prepare sidecar & cargo check
@@ -75,6 +76,7 @@ jobs:
           npm install
           npm run build:core
           npm run build:db
+          npm run build:mobile-engine
           npm run build:server:bundle
           npm run build:web
           npm run prepare:sidecar

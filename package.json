@@ -28,8 +28,8 @@
     "test": "npm run build:core && npm run build:db && npm run build:mobile-engine && npm run build:server && npm run test:core && npm run test:db && npm run test:server",
     "prepare:sidecar": "node scripts/prepare-sidecar.mjs",
     "desktop:dev": "npm --workspace @memoflow/desktop run tauri:dev",
-    "desktop:build": "npm run build:core && npm run build:db && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build",
-    "desktop:build:linux": "npm run build:core && npm run build:db && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build:linux",
+    "desktop:build": "npm run build:core && npm run build:db && npm run build:mobile-engine && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build",
+    "desktop:build:linux": "npm run build:core && npm run build:db && npm run build:mobile-engine && npm run build:server:bundle && npm run prepare:sidecar && npm --workspace @memoflow/desktop run tauri:build:linux",
     "android:sync": "npm run build:core && npm run build:mobile-engine && npm run build:web:mobile && npm --workspace @memoflow/android run sync"
   },
   "devDependencies": {
