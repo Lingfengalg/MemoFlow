@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MemoFlow 伴读面板</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        margin: 0;
+        padding: 14px;
+        background: var(--color-background-primary, #0f172a);
+        color: var(--color-text-primary, #e2e8f0);
+        font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .card {
+        background: var(--color-background-secondary, #1e293b);
+        border: 1px solid var(--color-border-primary, #334155);
+        border-radius: 10px;
+        padding: 12px;
+        margin-bottom: 12px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .title {
+        font-weight: 600;
+        font-size: 14px;
+      }
+      .muted {
+        color: var(--color-text-secondary, #94a3b8);
+        font-size: 12px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        background: rgba(48, 161, 78, 0.2);
+        color: #40c463;
+        font-family: monospace;
+      }
+      .btn {
+        border: 1px solid var(--color-border-primary, #475569);
+        background: var(--color-background-tertiary, #0f172a);
+        color: var(--color-text-primary, #e2e8f0);
+        border-radius: 7px;
+        padding: 6px 10px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .btn-primary {
+        background: #30a14e;
+        border-color: #30a14e;
+        color: #ffffff;
+        font-weight: 500;
+      }
+      .crop {
+        max-width: 100%;
+        max-height: 220px;
+        object-fit: contain;
+        background: #ffffff;
+        border-radius: 6px;
+        margin-top: 8px;
+        border: 1px solid #334155;
+      }
+      .hm-grid {
+        display: flex;
+        gap: 3px;
+        overflow-x: auto;
+        padding: 4px 0;
+      }
+      .hm-col {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+      .hm-cell {
+        width: 10px;
+        height: 10px;
+        border-radius: 2px;
+      }
+      .lv0 { background: #334155; }
+      .lv1 { background: #9be9a8; }
+      .lv2 { background: #40c463; }
+      .lv3 { background: #30a14e; }
+      .lv4 { background: #216e39; }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="app">正在连接 MemoFlow 伴读数据...</div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,12 @@
+{
+  "name": "memoflow",
+  "displayName": "MemoFlow 学习伴读",
+  "version": "0.1.0",
+  "description": "Connect Gemini to your local MemoFlow progressive learning engine: inspect shared PDF/formula anchors, explain tough CS/C/Linear Algebra concepts, audit leech cards, and propose 1-3 atomic draft cards.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "讲讲我刚刚在 MemoFlow 里标出来的公式/段落",
+    "体检一下我最近的顽固错卡（Leech），帮我拆成更原子的候选卡",
+    "看看我今天的三轨学习进度和本周洛谷热度图情况"
+  ]
+}

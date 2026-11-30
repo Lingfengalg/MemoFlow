@@ -13,8 +13,10 @@ import {
   probeDatabaseCapabilities,
   searchNodes,
   BlobStore,
+  MemoFlowStore,
   type MemoFlowDatabase,
 } from '@memoflow/db';
+import { registerDomainRoutes } from './routes/api-routes.js';
 import {
   acquireEngineLock,
   computeDataDirHash,
@@ -140,6 +142,7 @@ export async function startLocalEngine(options: StartLocalEngineOptions = {}): P
     });
 
     const activeDb = dbHandle;
+    const store = new MemoFlowStore(activeDb, blobStore);
 
     server.get('/api/status', async () => {
       const ver = activeDb.db.prepare('SELECT sqlite_version() AS v').get() as { v: string };
@@ -199,6 +202,8 @@ export async function startLocalEngine(options: StartLocalEngineOptions = {}): P
       const released = leases.release(parsed.data.leaseId);
       return { released, activeLeases: leases.countActive() };
     });
+
+    registerDomainRoutes(server, store, leases);
 
     // Bind exclusively to loopback ephemeral port
     await server.listen({ host: '127.0.0.1', port: 0 });

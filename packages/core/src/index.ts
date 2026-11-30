@@ -2,3 +2,8 @@ export * from './types/domain.js';
 export * from './calendar/study-day.js';
 export * from './search/query.js';
 export * from './scheduler/fsrs.js';
+export * from './scheduler/topic.js';
+export * from './workflow/unlock.js';
+export * from './scheduler/queue.js';
+export * from './scheduler/postpone.js';
+export * from './heatmap/heatmap.js';

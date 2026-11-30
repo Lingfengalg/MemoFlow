@@ -1,0 +1,234 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  AppSettings,
+  ChapterItem,
+  DocumentItem,
+  EngineStatus,
+  HeatmapSummary,
+  NodeItem,
+  PostponePreviewResponse,
+  QueueMode,
+  ReadingAnchorItem,
+  SearchHit,
+  TodayQueuePayload,
+  TrackItem,
+} from './types';
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function newOpId(prefix = 'op'): string {
+  const rand = crypto.getRandomValues(new Uint8Array(8));
+  const hex = Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${Date.now().toString(36)}_${hex}`;
+}
+
+export async function apiCall<T>(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<T> {
+  if (!isTauriRuntime()) {
+    throw new Error('请在 MemoFlow 原生桌面应用中运行（受限 IPC 仅通过 Tauri Rust 桥提供）。');
+  }
+  return invoke<T>('engine_api_call', {
+    method,
+    path,
+    body: body === undefined ? null : body,
+  });
+}
+
+export const memoApi = {
+  getStatus: () => apiCall<EngineStatus>('GET', '/api/status'),
+  getSettings: () => apiCall<AppSettings>('GET', '/api/settings'),
+  updateSettings: (opId: string, patch: Partial<AppSettings>) =>
+    apiCall<{ result: AppSettings }>('PATCH', '/api/settings', { opId, ...patch }),
+
+  listTracks: () => apiCall<{ tracks: TrackItem[] }>('GET', '/api/tracks'),
+  createTrack: (opId: string, input: { name: string; color?: string; description?: string; defaultPriority?: number }) =>
+    apiCall<{ result: TrackItem }>('POST', '/api/tracks', { opId, ...input }),
+  deleteTrack: (id: string) => apiCall<{ result: { deleted: true } }>('DELETE', `/api/tracks/${encodeURIComponent(id)}`),
+
+  listChapters: (trackId: string) =>
+    apiCall<{ chapters: ChapterItem[] }>('GET', `/api/chapters?trackId=${encodeURIComponent(trackId)}`),
+  createChapter: (
+    opId: string,
+    input: {
+      trackId: string;
+      title: string;
+      parentChapterId?: string | null;
+      documentId?: string | null;
+      pageStart?: number | null;
+      pageEnd?: number | null;
+    },
+  ) => apiCall<{ result: ChapterItem }>('POST', '/api/chapters', { opId, ...input }),
+  importTocChapters: (
+    opId: string,
+    documentId: string,
+    trackId: string,
+    entries: Array<{ title: string; pageStart: number; pageEnd: number }>,
+  ) =>
+    apiCall<{ result: ChapterItem[] }>('POST', `/api/documents/${encodeURIComponent(documentId)}/import-toc`, {
+      opId,
+      trackId,
+      entries,
+    }),
+
+  listDocuments: (trackId?: string) =>
+    apiCall<{ documents: DocumentItem[] }>(
+      'GET',
+      trackId ? `/api/documents?trackId=${encodeURIComponent(trackId)}` : '/api/documents',
+    ),
+  getDocument: (id: string) => apiCall<DocumentItem>('GET', `/api/documents/${encodeURIComponent(id)}`),
+  updateDocumentMeta: (opId: string, id: string, patch: { totalPages?: number; outline?: unknown; title?: string; trackId?: string | null }) =>
+    apiCall<{ result: DocumentItem }>('PATCH', `/api/documents/${encodeURIComponent(id)}`, { opId, ...patch }),
+  setReaderLastPage: (id: string, lastPage: number) =>
+    apiCall<{ documentId: string; lastPage: number }>('PUT', `/api/documents/${encodeURIComponent(id)}/reader-state`, {
+      lastPage,
+    }),
+  pickAndImportDocument: (trackId?: string | null) =>
+    invoke<{ cancelled?: boolean; result?: DocumentItem }>('pick_and_import_document', {
+      trackId: trackId ?? null,
+      opId: newOpId('doc'),
+    }),
+  fetchDocumentBytes: async (docId: string): Promise<Uint8Array> => {
+    const ab = await invoke<ArrayBuffer>('engine_fetch_document_bytes', { docId });
+    return new Uint8Array(ab);
+  },
+  fetchBlobBase64: (sha256: string) => invoke<string>('engine_fetch_blob_base64', { sha256 }),
+
+  listAnchors: (documentId?: string, pageNumber?: number) => {
+    const params = new URLSearchParams();
+    if (documentId) params.set('documentId', documentId);
+    if (pageNumber !== undefined) params.set('pageNumber', String(pageNumber));
+    const qs = params.toString();
+    return apiCall<{ anchors: ReadingAnchorItem[] }>('GET', qs ? `/api/anchors?${qs}` : '/api/anchors');
+  },
+  getActiveAnchor: () => apiCall<{ anchor: ReadingAnchorItem | null }>('GET', '/api/anchors/active'),
+  clearActiveAnchor: () => apiCall<{ cleared: boolean }>('DELETE', '/api/anchors/active'),
+  createAnchor: (
+    opId: string,
+    input: {
+      documentId: string;
+      pageNumber?: number | null;
+      rect?: unknown;
+      selectedText?: string;
+      surroundingText?: string;
+      cropPngBase64?: string | null;
+      userQuestion?: string;
+      setActive?: boolean;
+    },
+  ) => apiCall<{ result: ReadingAnchorItem }>('POST', '/api/anchors', { opId, ...input }),
+
+  listNodes: (filters: { trackId?: string; chapterId?: string; type?: string; status?: string; leechOnly?: boolean }) => {
+    const params = new URLSearchParams();
+    if (filters.trackId) params.set('trackId', filters.trackId);
+    if (filters.chapterId) params.set('chapterId', filters.chapterId);
+    if (filters.type) params.set('type', filters.type);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.leechOnly) params.set('leechOnly', 'true');
+    const qs = params.toString();
+    return apiCall<{ nodes: NodeItem[] }>('GET', qs ? `/api/nodes?${qs}` : '/api/nodes');
+  },
+  getNode: (id: string) => apiCall<NodeItem>('GET', `/api/nodes/${encodeURIComponent(id)}`),
+  createNode: (opId: string, input: Record<string, unknown>) =>
+    apiCall<{ result: NodeItem }>('POST', '/api/nodes', { opId, ...input }),
+  updateNode: (opId: string, id: string, patch: Record<string, unknown>) =>
+    apiCall<{ result: NodeItem }>('PATCH', `/api/nodes/${encodeURIComponent(id)}`, { opId, ...patch }),
+  deleteNode: (id: string) => apiCall<{ result: { deleted: true } }>('DELETE', `/api/nodes/${encodeURIComponent(id)}`),
+  unlockExercise: (opId: string, id: string) =>
+    apiCall<{ result: NodeItem }>('POST', `/api/nodes/${encodeURIComponent(id)}/unlock`, { opId }),
+  backtrackExercise: (
+    opId: string,
+    exerciseId: string,
+    input: {
+      topicIds: string[];
+      wrongCauseNote?: string;
+      draftCard?: { title: string; contentMd: string; answerMd: string; cardSubtype?: string } | null;
+    },
+  ) =>
+    apiCall<{ result: { boostedTopicIds: string[]; draftNodeId: string | null } }>(
+      'POST',
+      `/api/nodes/${encodeURIComponent(exerciseId)}/backtrack`,
+      { opId, ...input },
+    ),
+
+  searchNodes: (query: string, trackId?: string) => {
+    const params = new URLSearchParams({ q: query });
+    if (trackId) params.set('trackId', trackId);
+    return apiCall<{ backend: 'empty' | 'fts_trigram' | 'instr_fallback'; hits: SearchHit[] }>(
+      'GET',
+      `/api/search?${params.toString()}`,
+    );
+  },
+
+  getTodayQueue: (mode: QueueMode = 'mixed', trackId?: string, currentChapterId?: string | null) => {
+    const params = new URLSearchParams({ mode });
+    if (trackId) params.set('trackId', trackId);
+    if (currentChapterId) params.set('currentChapterId', currentChapterId);
+    return apiCall<TodayQueuePayload>('GET', `/api/queue/today?${params.toString()}`);
+  },
+  addExtraBudget: (opId: string, nodeType: 'item' | 'topic' | 'exercise', delta: number) =>
+    apiCall<{ result: Record<string, number> }>('POST', '/api/queue/extra-budget', { opId, nodeType, delta }),
+  submitReview: (
+    opId: string,
+    input: {
+      nodeId: string;
+      action: 'fsrs_rate' | 'topic_snooze' | 'topic_advance' | 'topic_understood' | 'topic_digest';
+      rating?: 1 | 2 | 3 | 4;
+      effortMode?: 'solo' | 'guided';
+      elapsedMs?: number;
+    },
+  ) =>
+    apiCall<{
+      replayed: boolean;
+      result: {
+        node: NodeItem;
+        reviewLogId: string;
+        unlockedExerciseIds: string[];
+        activityScoreEarned: number;
+      };
+    }>('POST', '/api/queue/review', { opId, ...input }),
+
+  previewPostpone: () => apiCall<PostponePreviewResponse>('POST', '/api/queue/postpone-preview', {}),
+  applyPostpone: (opId: string, previewId: string) =>
+    apiCall<{ result: { batchId: string; appliedCount: number; skippedNodeIds: string[] } }>(
+      'POST',
+      '/api/queue/postpone-apply',
+      { opId, previewId },
+    ),
+  undoPostpone: (opId: string, batchId: string) =>
+    apiCall<{ result: { batchId: string; restoredCount: number; skippedNodeIds: string[] } }>(
+      'POST',
+      '/api/queue/postpone-undo',
+      { opId, batchId },
+    ),
+
+  listDrafts: () => apiCall<{ drafts: NodeItem[] }>('GET', '/api/drafts'),
+  approveDraft: (
+    opId: string,
+    id: string,
+    edits?: { title?: string; contentMd?: string; answerMd?: string; priority?: number },
+  ) => apiCall<{ result: NodeItem }>('POST', `/api/drafts/${encodeURIComponent(id)}/approve`, { opId, ...edits }),
+  discardDraft: (opId: string, id: string) =>
+    apiCall<{ result: { discarded: true } }>('POST', `/api/drafts/${encodeURIComponent(id)}/discard`, { opId }),
+
+  getHeatmap: (trackId?: string | null, days = 365) => {
+    const params = new URLSearchParams({ days: String(days) });
+    if (trackId) params.set('trackId', trackId);
+    return apiCall<HeatmapSummary>('GET', `/api/heatmap?${params.toString()}`);
+  },
+  recordFocusChunk: (opId: string, input: { sessionId: string; chunkIndex: number; trackId?: string | null; durationSec: number }) =>
+    apiCall<{ result: { recorded: boolean; score: number } }>('POST', '/api/focus/chunk', { opId, ...input }),
+
+  pickAndCreateBackup: () =>
+    invoke<{ cancelled?: boolean; complete?: boolean; dbSizeBytes?: number; blobs?: unknown[]; missingBlobs?: string[] }>(
+      'pick_and_create_backup',
+    ),
+  pickAndRestoreBackup: () =>
+    invoke<{ cancelled?: boolean; ok?: boolean; targetDataDir?: string; restoredBlobs?: number; elapsedMs?: number }>(
+      'pick_and_restore_backup',
+    ),
+  exportBundle: () => apiCall<unknown>('GET', '/api/export/bundle'),
+};

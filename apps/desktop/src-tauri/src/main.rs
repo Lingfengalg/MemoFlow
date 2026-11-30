@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -12,7 +14,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{RunEvent, State};
+use tauri::{ipc::Response, RunEvent, State};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -75,14 +77,12 @@ fn resolve_bundled_engine_paths() -> Result<(PathBuf, PathBuf), String> {
         .parent()
         .ok_or_else(|| "Failed to locate executable parent directory".to_string())?;
 
-    // 1. Installed / packaged Windows x64 layout (Tauri externalBin + resources)
     let installed_node = exe_dir.join("memoflow-node.exe");
     let installed_entry = exe_dir.join("engine").join("engine.mjs");
     if installed_node.exists() && installed_entry.exists() {
         return Ok((installed_node, installed_entry));
     }
 
-    // Also support Tauri target-triple suffixed sidecar directly in target/<profile>/
     let triple_node = exe_dir.join("memoflow-node-x86_64-pc-windows-msvc.exe");
     let resources_entry = exe_dir.join("resources").join("engine").join("engine.mjs");
     if triple_node.exists() && installed_entry.exists() {
@@ -92,7 +92,6 @@ fn resolve_bundled_engine_paths() -> Result<(PathBuf, PathBuf), String> {
         return Ok((installed_node, resources_entry));
     }
 
-    // 2. Development layout relative to apps/desktop/src-tauri/target/{debug,release}
     if let Some(tauri_dir) = exe_dir.parent().and_then(|p| p.parent()) {
         let dev_node = tauri_dir
             .join("binaries")
@@ -114,8 +113,8 @@ fn resolve_bundled_engine_paths() -> Result<(PathBuf, PathBuf), String> {
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(2))
-        .timeout(Duration::from_secs(5))
+        .timeout_connect(Duration::from_secs(3))
+        .timeout(Duration::from_secs(60))
         .build()
 }
 
@@ -234,7 +233,6 @@ fn ensure_engine_running(data_dir: &Path, idle_exit_ms: u64) -> Result<EngineCon
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    // Spawn completely detached from parent Tauri window so surviving MCP clients keep the engine alive
     #[cfg(windows)]
     {
         cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
@@ -263,47 +261,97 @@ fn ensure_engine_running(data_dir: &Path, idle_exit_ms: u64) -> Result<EngineCon
     ))
 }
 
-fn engine_get_json(state: &AppBridgeState, path: &str) -> Result<Value, String> {
-    let conn = {
-        let mut guard = state
-            .conn
-            .lock()
-            .map_err(|_| "Engine connection lock poisoned".to_string())?;
-        if guard.is_none() {
-            let fresh = ensure_engine_running(&state.data_dir, 15_000)?;
-            *guard = Some(fresh);
-        }
-        guard.clone().unwrap()
-    };
+fn get_active_conn(state: &AppBridgeState) -> Result<EngineConnection, String> {
+    let mut guard = state
+        .conn
+        .lock()
+        .map_err(|_| "Engine connection lock poisoned".to_string())?;
+    if guard.is_none() {
+        let fresh = ensure_engine_running(&state.data_dir, 15_000)?;
+        *guard = Some(fresh);
+    }
+    Ok(guard.clone().unwrap())
+}
 
+fn clear_cached_conn(state: &AppBridgeState) {
+    if let Ok(mut guard) = state.conn.lock() {
+        *guard = None;
+    }
+}
+
+/// Strictly validates WebView-requested business API routes (no arbitrary URLs, no backup/lease routes).
+fn validate_allowed_business_route(method: &str, path: &str) -> Result<(), String> {
+    let allowed_methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+    if !allowed_methods.contains(&method) {
+        return Err(format!("HTTP method '{method}' is not allowed"));
+    }
+    if !path.starts_with("/api/") || path.contains("..") || path.contains('\\') || path.contains("://") {
+        return Err(format!("Invalid API path '{path}'"));
+    }
+    let allowed_prefixes = [
+        "/api/status",
+        "/api/probe",
+        "/api/settings",
+        "/api/tracks",
+        "/api/chapters",
+        "/api/documents",
+        "/api/anchors",
+        "/api/nodes",
+        "/api/links",
+        "/api/search",
+        "/api/queue/",
+        "/api/drafts",
+        "/api/heatmap",
+        "/api/focus/",
+        "/api/export/bundle",
+    ];
+    if !allowed_prefixes.iter().any(|p| path.starts_with(p)) {
+        return Err(format!("API route '{path}' is not exposed to WebView IPC"));
+    }
+    Ok(())
+}
+
+fn engine_request_json(
+    state: &AppBridgeState,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    validate_allowed_business_route(method, path)?;
+    let conn = get_active_conn(state)?;
     let url = format!("http://127.0.0.1:{}{}", conn.port, path);
-    let resp = http_agent()
-        .get(&url)
-        .set("Authorization", &format!("Bearer {}", conn.token))
-        .call();
+    let req = http_agent()
+        .request(method, &url)
+        .set("Authorization", &format!("Bearer {}", conn.token));
+
+    let resp = match body {
+        Some(json_val) => req.send_json(json_val),
+        None => req.call(),
+    };
 
     match resp {
         Ok(r) => r
             .into_json::<Value>()
-            .map_err(|e| format!("Invalid JSON from engine: {e}")),
+            .map_err(|e| format!("Invalid JSON response from engine: {e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            let err_text = r.into_string().unwrap_or_default();
+            Err(format!("HTTP {code}: {err_text}"))
+        }
         Err(e) => {
-            // Connection may have restarted; clear cached handle once so next call reconnects
-            if let Ok(mut guard) = state.conn.lock() {
-                *guard = None;
-            }
-            Err(format!("Engine request failed: {e}"))
+            clear_cached_conn(state);
+            Err(format!("Engine connection error: {e}"))
         }
     }
 }
 
 #[tauri::command]
 fn engine_status(state: State<'_, AppBridgeState>) -> Result<Value, String> {
-    engine_get_json(&state, "/api/status")
+    engine_request_json(&state, "GET", "/api/status", None)
 }
 
 #[tauri::command]
 fn engine_probe(state: State<'_, AppBridgeState>) -> Result<Value, String> {
-    engine_get_json(&state, "/api/probe")
+    engine_request_json(&state, "GET", "/api/probe", None)
 }
 
 #[tauri::command]
@@ -319,7 +367,185 @@ fn engine_search_nodes(
             path.push_str(&urlencoding::encode(tid.trim()));
         }
     }
-    engine_get_json(&state, &path)
+    engine_request_json(&state, "GET", &path, None)
+}
+
+#[tauri::command]
+fn engine_api_call(
+    state: State<'_, AppBridgeState>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    engine_request_json(&state, &method.to_uppercase(), &path, body)
+}
+
+#[tauri::command]
+fn engine_fetch_document_bytes(
+    state: State<'_, AppBridgeState>,
+    doc_id: String,
+) -> Result<Response, String> {
+    if doc_id.is_empty() || doc_id.contains('/') || doc_id.contains("..") {
+        return Err("Invalid document ID".to_string());
+    }
+    let conn = get_active_conn(&state)?;
+    let url = format!("http://127.0.0.1:{}/api/documents/{}/file", conn.port, urlencoding::encode(&doc_id));
+    let resp = http_agent()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", conn.token))
+        .call()
+        .map_err(|e| format!("Failed to fetch document bytes: {e}"))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(300 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read document stream: {e}"))?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+fn engine_fetch_blob_base64(
+    state: State<'_, AppBridgeState>,
+    sha256: String,
+) -> Result<String, String> {
+    if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid blob sha256".to_string());
+    }
+    let conn = get_active_conn(&state)?;
+    let url = format!("http://127.0.0.1:{}/api/blobs/{}", conn.port, sha256.to_lowercase());
+    let resp = http_agent()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", conn.token))
+        .call()
+        .map_err(|e| format!("Failed to fetch blob: {e}"))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .take(20 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read blob stream: {e}"))?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Native Windows file dialog -> streams user-selected PDF/MD/TXT/C source straight to Local Engine.
+/// WebView never passes arbitrary host filesystem paths.
+#[tauri::command]
+fn pick_and_import_document(
+    state: State<'_, AppBridgeState>,
+    track_id: Option<String>,
+    op_id: String,
+) -> Result<Value, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择要导入的学习文档（PDF / Markdown / C 源码 / TXT）")
+        .add_filter("学习文档", &["pdf", "md", "txt", "c", "h", "cpp"])
+        .pick_file();
+
+    let Some(file_path) = picked else {
+        return Ok(serde_json::json!({ "cancelled": true }));
+    };
+
+    let ext = file_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "pdf" => "application/pdf",
+        "md" => "text/markdown; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "c" | "h" | "cpp" => "text/x-c; charset=utf-8",
+        _ => return Err(format!("Unsupported file extension '.{ext}'")),
+    };
+
+    let title = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("未命名文档")
+        .to_string();
+
+    let bytes = fs::read(&file_path).map_err(|e| format!("Failed to read selected file: {e}"))?;
+    let conn = get_active_conn(&state)?;
+    let url = format!("http://127.0.0.1:{}/api/documents/upload-raw", conn.port);
+    let mut req = http_agent()
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", conn.token))
+        .set("Content-Type", "application/octet-stream")
+        .set("x-memoflow-op-id", &op_id)
+        .set("x-memoflow-title", &urlencoding::encode(&title))
+        .set("x-memoflow-ext", &ext)
+        .set("x-memoflow-mime", mime)
+        .set("x-memoflow-pages", "1");
+    if let Some(tid) = track_id {
+        if !tid.trim().is_empty() {
+            req = req.set("x-memoflow-track-id", tid.trim());
+        }
+    }
+
+    match req.send_bytes(&bytes) {
+        Ok(r) => r
+            .into_json::<Value>()
+            .map_err(|e| format!("Invalid upload response: {e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            Err(format!("Upload failed ({code}): {}", r.into_string().unwrap_or_default()))
+        }
+        Err(e) => Err(format!("Upload transport error: {e}")),
+    }
+}
+
+/// Native folder picker -> creates consistent VACUUM INTO + Blob full backup in chosen folder.
+#[tauri::command]
+fn pick_and_create_backup(state: State<'_, AppBridgeState>) -> Result<Value, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择保存完整备份的目标文件夹")
+        .pick_folder();
+    let Some(dir) = picked else {
+        return Ok(serde_json::json!({ "cancelled": true }));
+    };
+    let conn = get_active_conn(&state)?;
+    let url = format!("http://127.0.0.1:{}/api/backup/create", conn.port);
+    match http_agent()
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", conn.token))
+        .send_json(serde_json::json!({ "destDir": dir.to_string_lossy() }))
+    {
+        Ok(r) => r.into_json::<Value>().map_err(|e| format!("Invalid backup response: {e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            Err(format!("Backup failed ({code}): {}", r.into_string().unwrap_or_default()))
+        }
+        Err(e) => Err(format!("Backup error: {e}")),
+    }
+}
+
+/// Native folder pickers -> verifies and restores a backup into a clean empty directory.
+#[tauri::command]
+fn pick_and_restore_backup(state: State<'_, AppBridgeState>) -> Result<Value, String> {
+    let backup_dir = rfd::FileDialog::new()
+        .set_title("第 1 步：选择含 manifest.json 的备份文件夹")
+        .pick_folder();
+    let Some(src) = backup_dir else {
+        return Ok(serde_json::json!({ "cancelled": true }));
+    };
+    let target_dir = rfd::FileDialog::new()
+        .set_title("第 2 步：选择一个空目录用于安全恢复（绝不覆盖当前工作库）")
+        .pick_folder();
+    let Some(dst) = target_dir else {
+        return Ok(serde_json::json!({ "cancelled": true }));
+    };
+
+    let conn = get_active_conn(&state)?;
+    let url = format!("http://127.0.0.1:{}/api/backup/restore", conn.port);
+    match http_agent()
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", conn.token))
+        .send_json(serde_json::json!({
+            "backupDir": src.to_string_lossy(),
+            "targetDataDir": dst.to_string_lossy()
+        })) {
+        Ok(r) => r.into_json::<Value>().map_err(|e| format!("Invalid restore response: {e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            Err(format!("Restore failed ({code}): {}", r.into_string().unwrap_or_default()))
+        }
+        Err(e) => Err(format!("Restore error: {e}")),
+    }
 }
 
 fn run_phase0_cli_probe() -> Result<(), String> {
@@ -340,7 +566,6 @@ fn run_phase0_cli_probe() -> Result<(), String> {
         .into_json()
         .map_err(|e| format!("probe json failed: {e}"))?;
 
-    // Verify unauthorized request is rejected even against bundled sidecar
     let unauth_code = match http_agent()
         .get(&format!("http://127.0.0.1:{}/api/status", conn.port))
         .call()
@@ -379,14 +604,12 @@ fn main() {
     let conn_arc: Arc<Mutex<Option<EngineConnection>>> = Arc::new(Mutex::new(None));
     let stop_flag = Arc::new(AtomicBool::new(false));
 
-    // Pre-connect or launch local engine on startup
     if let Ok(initial_conn) = ensure_engine_running(&data_dir, 15_000) {
         if let Ok(mut guard) = conn_arc.lock() {
             *guard = Some(initial_conn);
         }
     }
 
-    // Background lease heartbeat thread (every 10s)
     let hb_conn = Arc::clone(&conn_arc);
     let hb_stop = Arc::clone(&stop_flag);
     thread::spawn(move || {
@@ -419,7 +642,13 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             engine_status,
             engine_probe,
-            engine_search_nodes
+            engine_search_nodes,
+            engine_api_call,
+            engine_fetch_document_bytes,
+            engine_fetch_blob_base64,
+            pick_and_import_document,
+            pick_and_create_backup,
+            pick_and_restore_backup
         ])
         .build(tauri::generate_context!())
         .expect("error while building MemoFlow Tauri application");

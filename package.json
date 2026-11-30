@@ -18,6 +18,7 @@
     "build:server:bundle": "npm --workspace @memoflow/server run bundle",
     "build:web": "npm --workspace @memoflow/web run build",
     "build:plugin": "npm --workspace @memoflow/agy-plugin run build",
+    "pack:plugin": "npm run build:plugin && node scripts/pack-agy-plugin.mjs",
     "build": "npm run build:core && npm run build:db && npm run build:server && npm run build:web && npm run build:plugin",
     "test:core": "npm --workspace @memoflow/core run test",
     "test:db": "npm --workspace @memoflow/db run test",
