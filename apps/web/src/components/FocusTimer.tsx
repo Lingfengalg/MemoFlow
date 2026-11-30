@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play, RotateCcw, Timer } from 'lucide-react';
+import { Pause, Play, RotateCcw } from 'lucide-react';
 import { memoApi, newOpId } from '../lib/api';
 
 interface FocusTimerProps {
@@ -7,7 +7,7 @@ interface FocusTimerProps {
   onChunkRecorded?: () => void;
 }
 
-const CHUNK_SECONDS = 900; // 15 minutes = +2 score
+const CHUNK_SECONDS = 900;
 
 export function FocusTimer({ activeTrackId, onChunkRecorded }: FocusTimerProps) {
   const [running, setRunning] = useState(false);
@@ -23,7 +23,6 @@ export function FocusTimer({ activeTrackId, onChunkRecorded }: FocusTimerProps) 
     }
     lastTickRef.current = Date.now();
     const id = window.setInterval(() => {
-      // Section 3.3: do NOT retroactively count sleep/suspended/hidden gaps > 5s
       if (document.hidden) {
         lastTickRef.current = Date.now();
         return;
@@ -31,7 +30,7 @@ export function FocusTimer({ activeTrackId, onChunkRecorded }: FocusTimerProps) 
       const now = Date.now();
       const deltaMs = lastTickRef.current ? now - lastTickRef.current : 1000;
       lastTickRef.current = now;
-      if (deltaMs > 5000) return; // ignore OS sleep jump
+      if (deltaMs > 5000) return;
       setElapsedSec((prev) => prev + Math.max(1, Math.round(deltaMs / 1000)));
     }, 1000);
     return () => window.clearInterval(id);
@@ -58,18 +57,21 @@ export function FocusTimer({ activeTrackId, onChunkRecorded }: FocusTimerProps) 
   const secs = String(elapsedSec % 60).padStart(2, '0');
 
   return (
-    <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-xs">
-      <Timer className={`w-3.5 h-3.5 ${running ? 'text-emerald-400 animate-pulse' : 'text-slate-400'}`} />
-      <span className="font-mono text-slate-200 w-12 text-center">
-        {mins}:{secs}
-      </span>
+    <div className="inline-flex items-center gap-1.5 type-sm text-[var(--ink-secondary)] tabular">
       <button
         type="button"
         onClick={() => setRunning((r) => !r)}
-        title={running ? '暂停专注计时' : '开始专注计时（每满15分钟 +2分）'}
-        className="p-1 rounded hover:bg-slate-800 text-slate-300 cursor-pointer"
+        title={running ? '暂停专注计时' : '开始专注计时（每满 15 分钟计 2 分）'}
+        className="mf-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] text-[var(--ink-primary)] cursor-pointer"
       >
-        {running ? <Pause className="w-3.5 h-3.5 text-amber-400" /> : <Play className="w-3.5 h-3.5 text-emerald-400" />}
+        {running ? (
+          <Pause className="w-3.5 h-3.5 text-[var(--accent)]" />
+        ) : (
+          <Play className="w-3.5 h-3.5 text-[var(--ink-secondary)]" />
+        )}
+        <span className="font-medium w-11 text-left">
+          {mins}:{secs}
+        </span>
       </button>
       {elapsedSec > 0 && (
         <button
@@ -80,10 +82,11 @@ export function FocusTimer({ activeTrackId, onChunkRecorded }: FocusTimerProps) 
             setChunksDone(0);
             sessionIdRef.current = newOpId('focus');
           }}
-          title="重置计时器"
-          className="p-1 rounded hover:bg-slate-800 text-slate-400 cursor-pointer"
+          aria-label="重置专注计时"
+          title="重置计时"
+          className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] text-[var(--ink-tertiary)] cursor-pointer"
         >
-          <RotateCcw className="w-3 h-3" />
+          <RotateCcw className="w-3.5 h-3.5" />
         </button>
       )}
     </div>

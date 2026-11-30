@@ -29,14 +29,25 @@ export async function apiCall<T>(
   path: string,
   body?: unknown,
 ): Promise<T> {
-  if (!isTauriRuntime()) {
-    throw new Error('请在 MemoFlow 原生桌面应用中运行（受限 IPC 仅通过 Tauri Rust 桥提供）。');
+  if (isTauriRuntime()) {
+    return invoke<T>('engine_api_call', {
+      method,
+      path,
+      body: body === undefined ? null : body,
+    });
   }
-  return invoke<T>('engine_api_call', {
-    method,
-    path,
-    body: body === undefined ? null : body,
-  });
+  if (import.meta.env.DEV) {
+    const res = await fetch(`/__dev_api${path}`, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    }
+    return (await res.json()) as T;
+  }
+  throw new Error('请在 MemoFlow 原生桌面应用中运行（受限 IPC 仅通过 Tauri Rust 桥提供）。');
 }
 
 export const memoApi = {
@@ -93,10 +104,29 @@ export const memoApi = {
       opId: newOpId('doc'),
     }),
   fetchDocumentBytes: async (docId: string): Promise<Uint8Array> => {
-    const ab = await invoke<ArrayBuffer>('engine_fetch_document_bytes', { docId });
-    return new Uint8Array(ab);
+    if (isTauriRuntime()) {
+      const ab = await invoke<ArrayBuffer>('engine_fetch_document_bytes', { docId });
+      return new Uint8Array(ab);
+    }
+    if (import.meta.env.DEV) {
+      const res = await fetch(`/__dev_api/api/documents/${encodeURIComponent(docId)}/file`);
+      return new Uint8Array(await res.arrayBuffer());
+    }
+    throw new Error('Document streaming requires Tauri runtime');
   },
-  fetchBlobBase64: (sha256: string) => invoke<string>('engine_fetch_blob_base64', { sha256 }),
+  fetchBlobBase64: async (sha256: string): Promise<string> => {
+    if (isTauriRuntime()) {
+      return invoke<string>('engine_fetch_blob_base64', { sha256 });
+    }
+    if (import.meta.env.DEV) {
+      const res = await fetch(`/__dev_api/api/blobs/${encodeURIComponent(sha256)}`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+      return btoa(bin);
+    }
+    throw new Error('Blob fetch requires Tauri runtime');
+  },
 
   listAnchors: (documentId?: string, pageNumber?: number) => {
     const params = new URLSearchParams();

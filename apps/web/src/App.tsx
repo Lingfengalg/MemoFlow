@@ -1,12 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  BookOpen,
-  FileText,
-  GraduationCap,
-  Home,
-  Search,
-  Settings,
-} from 'lucide-react';
+import { Moon, Search, Sun } from 'lucide-react';
 import { isTauriRuntime, memoApi } from './lib/api';
 import type {
   ChapterItem,
@@ -29,6 +22,12 @@ import { DraftsAndSettingsPage } from './pages/DraftsAndSettingsPage';
 type NavTab = 'dashboard' | 'tracks' | 'reader' | 'study' | 'settings';
 
 export function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof window === 'undefined') return 'light';
+    return window.localStorage.getItem('memoflow-theme') === 'dark' ? 'dark' : 'light';
+  });
+  const [scrolled, setScrolled] = useState(false);
+
   const [tab, setTab] = useState<NavTab>('dashboard');
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [tracks, setTracks] = useState<TrackItem[]>([]);
@@ -47,6 +46,22 @@ export function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    try {
+      window.localStorage.setItem('memoflow-theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 8);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
@@ -58,7 +73,7 @@ export function App() {
   }, [toast]);
 
   const refreshCore = useCallback(async () => {
-    if (!isTauriRuntime()) {
+    if (!isTauriRuntime() && !import.meta.env.DEV) {
       setBootError('请在 MemoFlow 原生桌面应用中打开（受限 IPC 仅通过 Tauri Rust 桥提供）。');
       return;
     }
@@ -75,7 +90,6 @@ export function App() {
       setHeatmap(hmRes);
       setBootError(null);
 
-      // Load chapters across tracks for Reader modal selector
       const chLists = await Promise.all(
         trkRes.tracks.map((t) => memoApi.listChapters(t.id).then((r) => r.chapters)),
       );
@@ -89,14 +103,12 @@ export function App() {
     void refreshCore();
   }, [refreshCore]);
 
-  // Refresh when desktop window regains focus (Section 8.2)
   useEffect(() => {
     const onFocus = () => void refreshCore();
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, [refreshCore]);
 
-  // Global Ctrl+K (search) & Esc (close modals)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -114,69 +126,141 @@ export function App() {
   function handleSelectSearchHit(hit: SearchHit) {
     setSelectedTrackId(hit.track_id);
     setTab('tracks');
-    showToast(`已定位到 ${hit.type}「${hit.title}」`);
+    showToast(`已定位到「${hit.title}」`);
   }
 
+  const navItems: Array<{ id: NavTab; label: string; mobileLabel: string }> = [
+    { id: 'dashboard', label: '今日', mobileLabel: '今日' },
+    { id: 'tracks', label: '学科', mobileLabel: '学科' },
+    { id: 'reader', label: '阅读', mobileLabel: '阅读' },
+    { id: 'study', label: '复习', mobileLabel: '复习' },
+    {
+      id: 'settings',
+      label: queue?.draftsCount ? `待审与设置 (${queue.draftsCount})` : '待审与设置',
+      mobileLabel: queue?.draftsCount ? `待审 (${queue.draftsCount})` : '设置',
+    },
+  ];
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Top Navigation Shell */}
-      <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-950/90 backdrop-blur px-4 h-14 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 font-semibold tracking-tight text-emerald-400">
-            <span className="w-2.5 h-2.5 rounded-xs bg-emerald-400 inline-block" />
-            MemoFlow
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex flex-col">
+      {/* Compact architectural header; clean separation on scroll, zero nav scrollbars */}
+      <header
+        className={`sticky top-0 z-30 transition-colors duration-200 ${
+          scrolled
+            ? 'bg-[var(--bg-header-scrolled)] backdrop-blur-sm border-b border-[var(--line-hairline)]'
+            : 'bg-[var(--bg-header)] border-b border-transparent'
+        }`}
+      >
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6 min-w-0">
+            <button
+              type="button"
+              onClick={() => setTab('dashboard')}
+              className="text-[1.125rem] font-bold tracking-[-0.035em] text-[var(--ink-primary)] shrink-0 cursor-pointer"
+            >
+              MemoFlow
+            </button>
+
+            <nav aria-label="主工作区" className="hidden sm:flex items-center gap-2 h-14">
+              {navItems.map((item) => {
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => setTab(item.id)}
+                    className={`mf-btn relative h-14 inline-flex items-center px-2.5 type-sm whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'font-semibold text-[var(--ink-primary)]'
+                        : 'font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {item.label}
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-2.5 right-2.5 bottom-0 h-[2px] bg-[var(--accent)]"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           </div>
-          <nav className="flex items-center gap-1 text-xs">
-            {(
-              [
-                { id: 'dashboard', label: '今日看板', icon: Home },
-                { id: 'tracks', label: '学科与章节', icon: BookOpen },
-                { id: 'reader', label: '双模阅读器', icon: FileText },
-                { id: 'study', label: '复习刷题', icon: GraduationCap },
-                { id: 'settings', label: `待审与设置${queue?.draftsCount ? ` (${queue.draftsCount})` : ''}`, icon: Settings },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => (
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="hidden sm:block">
+              <FocusTimer activeTrackId={selectedTrackId} onChunkRecorded={() => void refreshCore()} />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="全局搜索 (Ctrl+K)"
+              className="mf-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] type-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <Search className="w-4 h-4" />
+              <span className="hidden md:inline">搜索</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              aria-label={theme === 'light' ? '切换深墨主题' : '切换纸白主题'}
+              title={theme === 'light' ? '切换深墨主题' : '切换纸白主题'}
+              className="mf-btn p-2 rounded-md hover:bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              {theme === 'light' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile secondary navigation bar: all 5 tabs fit cleanly on 390px with zero clipping or scrollbars */}
+        <nav
+          aria-label="移动端主工作区"
+          className="sm:hidden grid grid-cols-5 border-t border-[var(--line-hairline)] px-2 h-10"
+        >
+          {navItems.map((item) => {
+            const active = tab === item.id;
+            return (
               <button
-                key={id}
+                key={item.id}
                 type="button"
-                onClick={() => setTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition cursor-pointer ${
-                  tab === id
-                    ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 font-medium'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-900'
+                aria-current={active ? 'page' : undefined}
+                onClick={() => setTab(item.id)}
+                className={`mf-btn relative h-10 inline-flex items-center justify-center type-sm whitespace-nowrap cursor-pointer ${
+                  active
+                    ? 'font-semibold text-[var(--ink-primary)]'
+                    : 'font-medium text-[var(--ink-secondary)]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
-                {label}
+                {item.mobileLabel}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-3 right-3 bottom-0 h-[2px] bg-[var(--accent)]"
+                  />
+                )}
               </button>
-            ))}
-          </nav>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <FocusTimer activeTrackId={selectedTrackId} onChunkRecorded={() => void refreshCore()} />
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs text-slate-400 cursor-pointer"
-          >
-            <Search className="w-3.5 h-3.5" />
-            <span>搜索</span>
-            <kbd className="font-mono text-[10px] px-1 rounded bg-slate-800 text-slate-300">Ctrl+K</kbd>
-          </button>
-        </div>
+            );
+          })}
+        </nav>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 p-5">
+      {/* Main Content Area */}
+      <main className={tab === 'reader' ? 'flex-1 flex flex-col' : 'flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
         {bootError ? (
-          <div className="max-w-xl mx-auto mt-16 rounded-xl border border-amber-700/60 bg-amber-950/30 p-6 space-y-2 text-sm text-amber-200">
-            <div className="font-semibold">本机引擎连接异常（未提交任何假状态）</div>
-            <div className="text-xs font-mono break-all">{bootError}</div>
+          <div className="max-w-xl mx-auto mt-12 py-6 border-t border-b border-[var(--warn-line)] space-y-3">
+            <h1 className="type-heading text-[var(--warn-ink)]">本机引擎连接异常</h1>
+            <p className="type-body text-[var(--ink-secondary)]">
+              当前未建立有效鉴权连接，界面不会提交虚假状态。你可以检查引擎后点击重试。
+            </p>
+            <p className="type-sm font-code text-[var(--ink-tertiary)] break-all">{bootError}</p>
             <button
               type="button"
               onClick={() => void refreshCore()}
-              className="mt-2 px-3 py-1.5 rounded bg-amber-600 text-xs text-white cursor-pointer"
+              className="mf-btn px-4 py-2 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium cursor-pointer"
             >
               重试连接
             </button>
@@ -223,16 +307,15 @@ export function App() {
               onToast={showToast}
             />
           ) : (
-            <div className="max-w-xl mx-auto mt-16 rounded-xl border border-slate-800 bg-slate-900/70 p-8 text-center space-y-3">
-              <FileText className="w-8 h-8 text-slate-500 mx-auto" />
-              <div className="text-sm text-slate-200">尚未打开文档</div>
-              <p className="text-xs text-slate-400">
-                请先在「学科与章节」中导入或点击任意 PDF / Markdown / C 源码文档进入双模阅读器。
+            <div className="max-w-lg mx-auto px-4 mt-16 space-y-4">
+              <h1 className="type-page-title">打开一本教材开始研习</h1>
+              <p className="type-body text-[var(--ink-secondary)]">
+                前往学科页导入 PDF、Markdown 或 C 源码文档，即可在纸墨双模阅读器中划词摘录与框选公式。
               </p>
               <button
                 type="button"
                 onClick={() => setTab('tracks')}
-                className="px-4 py-2 rounded-lg bg-emerald-600 text-xs font-medium text-white cursor-pointer"
+                className="mf-btn px-5 py-2.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium cursor-pointer"
               >
                 前往学科导入文档
               </button>
@@ -256,16 +339,17 @@ export function App() {
         )}
       </main>
 
-      {/* Global Search Command Palette */}
       <SearchModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
         onSelectNode={handleSelectSearchHit}
       />
 
-      {/* Toast Notification */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-md rounded-lg border border-emerald-600/60 bg-slate-900/95 px-4 py-2.5 text-xs text-emerald-200 shadow-2xl">
+        <div
+          role="status"
+          className="mf-reveal fixed bottom-5 right-5 z-50 max-w-md rounded-lg border border-[var(--line-strong)] bg-[var(--bg-surface)] px-4 py-3 type-sm text-[var(--ink-primary)] shadow-lg"
+        >
           {toast}
         </div>
       )}

@@ -6,14 +6,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Crop,
-  FileCode2,
-  Highlighter,
-  Layers,
-  MessageSquarePlus,
+  PanelRightClose,
+  PanelRightOpen,
   RotateCw,
-  Scissors,
-  Sparkles,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -81,8 +76,8 @@ export function PdfDualReader({
   const isPdf = doc.file_ext === 'pdf';
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [showInspector, setShowInspector] = useState(true);
 
-  // PDF state
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const viewportRef = useRef<pdfjsLib.PageViewport | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -99,21 +94,16 @@ export function PdfDualReader({
   const [outlineCandidates, setOutlineCandidates] = useState<OutlineCandidate[]>([]);
   const [showTocModal, setShowTocModal] = useState(false);
 
-  // Non-PDF text/source state
   const [plainText, setPlainText] = useState<string>('');
   const [mdRenderMode, setMdRenderMode] = useState<'rendered' | 'source'>('rendered');
-  const sourcePreRef = useRef<HTMLPreElement | null>(null);
 
-  // Dragging box state (CSS px relative to page container)
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
 
-  // Saved anchors for this doc/page & current pending selection
   const [anchors, setAnchors] = useState<ReadingAnchorItem[]>([]);
   const [cropPreviews, setCropPreviews] = useState<Record<string, string>>({});
   const [selection, setSelection] = useState<ActiveSelectionDraft | null>(null);
 
-  // Modals for Alt+X (Extract Topic), Alt+Z (Create Item), Alt+Q (Authorize Companion Anchor)
   const [actionModal, setActionModal] = useState<'extract' | 'card' | 'companion' | null>(null);
   const [modalTitle, setModalTitle] = useState('');
   const [modalContent, setModalContent] = useState('');
@@ -133,7 +123,6 @@ export function PdfDualReader({
     try {
       const res = await memoApi.listAnchors(doc.id, isPdf ? pageNum : undefined);
       setAnchors(res.anchors);
-      // Fetch crop PNG previews lazily for anchors on this page
       for (const a of res.anchors) {
         if (a.crop_blob_sha256 && !cropPreviews[a.crop_blob_sha256]) {
           const sha = a.crop_blob_sha256;
@@ -152,7 +141,6 @@ export function PdfDualReader({
     void loadAnchors();
   }, [loadAnchors]);
 
-  // Load document bytes from Rust zero-copy IPC
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -187,7 +175,6 @@ export function PdfDualReader({
         const startP = Math.max(1, Math.min(initialPage ?? doc.last_page ?? 1, pdf.numPages));
         setPageNum(startP);
 
-        // Extract bookmarks/outline -> physical 1-based pages
         const rawOutline = await pdf.getOutline();
         const resolvedOutline: OutlineCandidate[] = [];
         if (rawOutline && rawOutline.length > 0) {
@@ -207,7 +194,7 @@ export function PdfDualReader({
                 });
               }
             } catch {
-              // ignore broken bookmark destinations per Section 5.1
+              // ignore broken destination
             }
           }
           resolvedOutline.sort((a, b) => a.pageStart - b.pageStart);
@@ -220,7 +207,6 @@ export function PdfDualReader({
         }
         setOutlineCandidates(resolvedOutline);
 
-        // Sync discovered totalPages / outline back to document metadata if changed
         if (pdf.numPages !== doc.total_pages || (resolvedOutline.length > 0 && !doc.outline_json)) {
           void memoApi
             .updateDocumentMeta(newOpId('docmeta'), doc.id, {
@@ -247,7 +233,6 @@ export function PdfDualReader({
     };
   }, [doc.id, isPdf]);
 
-  // Render active PDF page onto Canvas + text layer
   useEffect(() => {
     if (!isPdf || loading || !pdfDocRef.current || !canvasRef.current) return;
     let renderTask: pdfjsLib.RenderTask | null = null;
@@ -278,7 +263,6 @@ export function PdfDualReader({
         await renderTask.promise;
         if (cancelled) return;
 
-        // Extract text layer for selection; if 0 items (scanned page), auto-enable Box Mode!
         const textContent = await page.getTextContent();
         if (cancelled) return;
         const spans: PdfTextSpan[] = [];
@@ -302,7 +286,6 @@ export function PdfDualReader({
           setHasTextLayer(true);
         }
 
-        // Persist last_page locally
         void memoApi.setReaderLastPage(doc.id, pageNum).catch(() => {});
       } catch (err) {
         if (!cancelled && !(err instanceof Error && err.name === 'RenderingCancelledException')) {
@@ -317,7 +300,6 @@ export function PdfDualReader({
     };
   }, [isPdf, loading, pageNum, scale, rotation, doc.id]);
 
-  // Project saved pdf-user anchors onto current viewport for crisp highlight overlays
   const projectedAnchorBoxes = useMemo(() => {
     const vp = viewportRef.current;
     if (!isPdf || !vp) return [];
@@ -359,7 +341,6 @@ export function PdfDualReader({
     return boxes;
   }, [anchors, isPdf, viewportDims, highlightAnchorId]);
 
-  // Capture text selection in PDF text layer or plain source
   const captureTextSelection = useCallback(() => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
@@ -397,7 +378,6 @@ export function PdfDualReader({
     }
   }, [isPdf, pageNum, textSpans, plainText]);
 
-  // Complete Box-Selection -> convert CSS rect to pdf-user coords + 2x DPR PNG crop
   const finishBoxSelection = useCallback(() => {
     if (!dragStart || !dragCurrent || !viewportRef.current || !canvasRef.current) {
       setDragStart(null);
@@ -414,7 +394,6 @@ export function PdfDualReader({
     if (x2 - x1 < 8 || y2 - y1 < 8) return;
 
     const vp = viewportRef.current;
-    // Exact inverse viewport transform -> PDF user space (independent of zoom, DPR, and rotation!)
     const [ux1, uy1] = vp.convertToPdfPoint(x1, y1);
     const [ux2, uy2] = vp.convertToPdfPoint(x2, y2);
     const pdfUserRect: PdfUserRectPayload = {
@@ -423,7 +402,6 @@ export function PdfDualReader({
       rects: [[Math.min(ux1, ux2), Math.min(uy1, uy2), Math.max(ux1, ux2), Math.max(uy1, uy2)]],
     };
 
-    // High-DPI crop from rendered canvas (capped at 2000px to keep PNG crisp & compact)
     const srcCanvas = canvasRef.current;
     const scaleX = srcCanvas.width / Math.max(1, viewportDims.w);
     const scaleY = srcCanvas.height / Math.max(1, viewportDims.h);
@@ -465,9 +443,9 @@ export function PdfDualReader({
         onToast('请先划选文本，或按 Alt+B 框选公式区域');
         return;
       }
-      const snippet = selection.selectedText || `${doc.title} P.${selection.pageNumber ?? 1} 框选区域`;
+      const snippet = selection.selectedText || `${doc.title} 第 ${selection.pageNumber ?? 1} 页框选`;
       setModalTitle(snippet.slice(0, 48));
-      setModalContent(selection.selectedText || `（来自 ${doc.title} 第 ${selection.pageNumber ?? 1} 页公式框选）`);
+      setModalContent(selection.selectedText || `来自 ${doc.title} 第 ${selection.pageNumber ?? 1} 页公式框选`);
       setModalAnswer('');
       setModalQuestion('');
       setActionModal(kind);
@@ -475,14 +453,13 @@ export function PdfDualReader({
     [selection, doc.title, onToast],
   );
 
-  // Keyboard shortcuts (Section 8.2: ignored inside inputs & IME composition)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || isEditableTarget(e.target)) return;
       if (e.altKey && (e.key === 'b' || e.key === 'B') && isPdf) {
         e.preventDefault();
         if (!hasTextLayer) {
-          onToast('当前为扫描页（无文本层），保持公式框选模式');
+          onToast('当前为扫描页，保持公式框选模式');
           return;
         }
         setBoxMode((b) => !b);
@@ -505,7 +482,6 @@ export function PdfDualReader({
     if (!selection || !actionModal) return;
     setSubmitting(true);
     try {
-      // 1. Always save reading anchor first (with crop PNG if boxed)
       const setActive = actionModal === 'companion';
       const ancRes = await memoApi.createAnchor(newOpId('anc'), {
         documentId: doc.id,
@@ -531,7 +507,7 @@ export function PdfDualReader({
           contentMd: modalContent,
           isExtract: true,
         });
-        onToast('已摘录为溯源 Topic（+1 分）并绑定原文坐标');
+        onToast('已摘录为溯源概念切片 (+1 分)');
       } else if (actionModal === 'card') {
         if (!modalTrackId) throw new Error('请先选择归属学科');
         await memoApi.createNode(newOpId('crd'), {
@@ -545,9 +521,9 @@ export function PdfDualReader({
           answerMd: modalAnswer,
           cardSubtype: modalContent.includes('{{c1::') ? 'cloze' : 'qa',
         });
-        onToast('已创建原子闪卡并加入 FSRS 队列');
+        onToast('已创建原子闪卡并加入队列');
       } else {
-        onToast('已设为本机伴读锚点（可在 Antigravity 中直接提问，零截图！）');
+        onToast('已设为本机伴读锚点，可在 Antigravity 中直接提问');
       }
 
       setActionModal(null);
@@ -573,7 +549,7 @@ export function PdfDualReader({
     setSubmitting(true);
     try {
       await memoApi.importTocChapters(newOpId('toc'), doc.id, modalTrackId, entries);
-      onToast(`已导入 ${entries.length} 个 PDF 章节并绑定物理页码`);
+      onToast(`已导入 ${entries.length} 个章节并绑定物理页码`);
       setShowTocModal(false);
       onDataChanged();
     } catch (err) {
@@ -589,157 +565,182 @@ export function PdfDualReader({
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-5rem)] rounded-xl border border-slate-800 bg-slate-900/70 overflow-hidden">
-      {/* Reader Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-800 bg-slate-950/70 text-xs">
-        <div className="flex items-center gap-2 min-w-0">
-          <FileCode2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="font-semibold text-slate-100 truncate max-w-xs">{doc.title}</span>
-          <span className="px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[10px] uppercase text-slate-400">
-            {doc.file_ext}
-          </span>
+    <div className="flex flex-col h-[calc(100vh-3.5rem)] bg-[var(--bg-reader-stage)]">
+      {/* Crisp Single-Row Studio Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2 border-b border-[var(--line-hairline)] bg-[var(--bg-surface)] type-sm">
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-semibold text-[var(--ink-primary)] truncate max-w-xs">{doc.title}</span>
+          <span className="text-[var(--ink-tertiary)] uppercase">{doc.file_ext}</span>
         </div>
 
         {isPdf ? (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <button
-              type="button"
-              disabled={pageNum <= 1}
-              onClick={() => setPageNum((p) => Math.max(1, p - 1))}
-              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-              title="上一页"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <span className="font-mono px-2 text-slate-200">
-              {pageNum} / {numPages}
-            </span>
-            <button
-              type="button"
-              disabled={pageNum >= numPages}
-              onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
-              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-              title="下一页"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                disabled={pageNum <= 1}
+                onClick={() => setPageNum((p) => Math.max(1, p - 1))}
+                aria-label="上一页"
+                className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="tabular px-1.5 text-[var(--ink-primary)]">
+                {pageNum} / {numPages}
+              </span>
+              <button
+                type="button"
+                disabled={pageNum >= numPages}
+                onClick={() => setPageNum((p) => Math.min(numPages, p + 1))}
+                aria-label="下一页"
+                className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] disabled:opacity-35 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
 
-            <span className="w-px h-4 bg-slate-800 mx-1" />
+            <span className="w-px h-4 bg-[var(--line-hairline)]" />
 
-            <button
-              type="button"
-              onClick={() => setScale((s) => Math.max(0.75, +(s - 0.25).toFixed(2)))}
-              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
-              title="缩小"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <span className="font-mono text-slate-300 w-11 text-center">{Math.round(scale * 100)}%</span>
-            <button
-              type="button"
-              onClick={() => setScale((s) => Math.min(2.5, +(s + 0.25).toFixed(2)))}
-              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
-              title="放大"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setRotation((r) => (r + 90) % 360)}
-              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
-              title="顺时针旋转 90°"
-            >
-              <RotateCw className="w-3.5 h-3.5" />
-            </button>
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setScale((s) => Math.max(0.75, +(s - 0.25).toFixed(2)))}
+                aria-label="缩小"
+                className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <span className="tabular w-11 text-center text-[var(--ink-secondary)]">
+                {Math.round(scale * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setScale((s) => Math.min(2.5, +(s + 0.25).toFixed(2)))}
+                aria-label="放大"
+                className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setRotation((r) => (r + 90) % 360)}
+                aria-label="顺时针旋转 90 度"
+                className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] cursor-pointer"
+              >
+                <RotateCw className="w-4 h-4" />
+              </button>
+            </div>
 
-            <span className="w-px h-4 bg-slate-800 mx-1" />
+            <span className="w-px h-4 bg-[var(--line-hairline)]" />
 
-            <button
-              type="button"
-              onClick={() => {
-                if (!hasTextLayer) {
-                  onToast('扫描页无文本层，自动保持框选模式');
-                  return;
-                }
-                setBoxMode((b) => !b);
-              }}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded font-medium cursor-pointer ${
-                boxMode ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-              }`}
-              title="Alt+B 切换文字划选与公式框选裁图"
-            >
-              {boxMode ? <Crop className="w-3.5 h-3.5" /> : <Highlighter className="w-3.5 h-3.5" />}
-              {boxMode ? '公式框选 (Alt+B)' : '文字划选 (Alt+B)'}
-            </button>
+            <div className="mf-segmented" role="radiogroup" aria-label="PDF 选择模式">
+              <button
+                type="button"
+                role="radio"
+                aria-pressed={!boxMode}
+                onClick={() => {
+                  if (!hasTextLayer) {
+                    onToast('扫描页无文本层，保持框选模式');
+                    return;
+                  }
+                  setBoxMode(false);
+                }}
+                className="mf-segmented-item"
+              >
+                文字划选
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-pressed={boxMode}
+                onClick={() => setBoxMode(true)}
+                className="mf-segmented-item"
+              >
+                公式框选
+              </button>
+            </div>
 
             {outlineCandidates.length > 0 && (
               <button
                 type="button"
                 onClick={() => setShowTocModal(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300 cursor-pointer"
+                className="mf-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-[var(--bg-subtle)] text-[var(--accent-ink)] font-medium cursor-pointer tabular"
               >
-                <BookMarked className="w-3.5 h-3.5" />
-                书签生章 ({outlineCandidates.length})
+                <BookMarked className="w-3.5 h-3.5" /> 书签建章 ({outlineCandidates.length})
               </button>
             )}
           </div>
         ) : doc.file_ext === 'md' ? (
-          <div className="flex items-center gap-1.5">
+          <div className="mf-segmented" role="radiogroup" aria-label="Markdown 视图模式">
             <button
               type="button"
-              onClick={() => setMdRenderMode(mdRenderMode === 'rendered' ? 'source' : 'rendered')}
-              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+              role="radio"
+              aria-pressed={mdRenderMode === 'rendered'}
+              onClick={() => setMdRenderMode('rendered')}
+              className="mf-segmented-item"
             >
-              {mdRenderMode === 'rendered' ? '切至源码划选' : '切至 KaTeX 渲染'}
+              公式渲染
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-pressed={mdRenderMode === 'source'}
+              onClick={() => setMdRenderMode('source')}
+              className="mf-segmented-item"
+            >
+              源码划选
             </button>
           </div>
         ) : null}
 
-        {/* Action buttons equivalent to Alt+X / Alt+Z / Alt+Q */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             disabled={!selection}
             onClick={() => openActionModal('extract')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 cursor-pointer"
+            className="mf-btn text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:text-[var(--ink-tertiary)] disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Scissors className="w-3.5 h-3.5 text-emerald-400" />
             摘录 Alt+X
           </button>
           <button
             type="button"
             disabled={!selection}
             onClick={() => openActionModal('card')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 cursor-pointer"
+            className="mf-btn text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:text-[var(--ink-tertiary)] disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Layers className="w-3.5 h-3.5 text-sky-400" />
             制卡 Alt+Z
           </button>
           <button
             type="button"
             disabled={!selection}
             onClick={() => openActionModal('companion')}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white font-medium cursor-pointer"
+            className="mf-btn px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white disabled:bg-[var(--bg-subtle)] disabled:text-[var(--ink-tertiary)] disabled:hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed font-medium cursor-pointer"
           >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            设伴读锚点 Alt+Q
+            设为伴读锚点 Alt+Q
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowInspector((v) => !v)}
+            aria-label={showInspector ? '收起锚点侧栏' : '展开锚点侧栏'}
+            className="mf-btn p-1.5 rounded-md hover:bg-[var(--bg-subtle)] text-[var(--ink-secondary)] cursor-pointer"
+          >
+            {showInspector ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
           </button>
         </div>
       </div>
 
-      {/* Main Split Body */}
+      {/* Main Gallery Stage + Collapsible Right Margin */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Center Viewport */}
-        <div className="flex-1 overflow-auto bg-slate-950/90 p-6 flex flex-col items-center">
+        <div className="flex-1 overflow-auto p-6 sm:p-8 flex flex-col items-center">
           {loading ? (
-            <div className="text-sm text-slate-400 mt-20">正在离线加载文档...</div>
+            <p className="type-sm text-[var(--ink-secondary)] mt-20">正在离线载入文档...</p>
           ) : loadError ? (
-            <div className="text-sm text-rose-400 mt-10 max-w-md text-center">{loadError}</div>
+            <p className="type-sm text-[var(--danger-ink)] mt-10 max-w-md text-center">{loadError}</p>
           ) : isPdf ? (
-            <div className="space-y-3 flex flex-col items-center">
+            <div className="space-y-4 flex flex-col items-center">
               {!hasTextLayer && (
-                <div className="text-xs px-3 py-1.5 rounded-lg bg-amber-950/60 border border-amber-700/50 text-amber-200">
-                  当前页无文本层（扫描页），已自动启用公式/区域框选模式：直接按住左键拖拽框选
+                <div className="px-4 py-2 rounded-lg bg-[var(--warn-bg)] border border-[var(--warn-line)] type-sm text-[var(--warn-ink)]">
+                  当前页无文本层（扫描页），已自动切换为公式框选模式，按住左键拖拽即可裁图。
                 </div>
               )}
               <div
@@ -764,14 +765,13 @@ export function PdfDualReader({
                     y: Math.max(0, Math.min(viewportDims.h, e.clientY - rect.top)),
                   });
                 }}
-                className={`relative shadow-2xl border border-slate-800 bg-white ${
+                className={`relative bg-white shadow-[0_8px_30px_rgba(15,23,18,0.12)] ${
                   boxMode ? 'cursor-crosshair select-none' : 'select-text'
                 }`}
                 style={{ width: viewportDims.w || 'auto', height: viewportDims.h || 'auto' }}
               >
                 <canvas ref={canvasRef} className="block" />
 
-                {/* Transparent selectable PDF text layer */}
                 {!boxMode && hasTextLayer && (
                   <div className="absolute inset-0 overflow-hidden">
                     {textSpans.map((sp, idx) => (
@@ -793,7 +793,6 @@ export function PdfDualReader({
                   </div>
                 )}
 
-                {/* Re-projected pdf-user anchor overlays */}
                 {projectedAnchorBoxes.map((b, idx) => (
                   <div
                     key={`${b.anchorId}-${idx}`}
@@ -806,13 +805,12 @@ export function PdfDualReader({
                     }}
                     className={`pointer-events-none border-2 rounded-xs ${
                       b.highlighted
-                        ? 'border-amber-400 bg-amber-400/25'
-                        : 'border-emerald-500/80 bg-emerald-500/15'
+                        ? 'border-amber-500 bg-amber-400/25'
+                        : 'border-[#1b7a43] bg-[#1b7a43]/15'
                     }`}
                   />
                 ))}
 
-                {/* Active drag box preview */}
                 {dragStart && dragCurrent && (
                   <div
                     style={{
@@ -822,26 +820,25 @@ export function PdfDualReader({
                       width: `${Math.abs(dragCurrent.x - dragStart.x)}px`,
                       height: `${Math.abs(dragCurrent.y - dragStart.y)}px`,
                     }}
-                    className="pointer-events-none border-2 border-dashed border-emerald-400 bg-emerald-400/20"
+                    className="pointer-events-none border-2 border-dashed border-[#1b7a43] bg-[#1b7a43]/15"
                   />
                 )}
               </div>
             </div>
           ) : (
             <div
-              className="w-full max-w-4xl rounded-xl border border-slate-800 bg-slate-900/90 p-6"
+              className="w-full max-w-4xl rounded-xl border border-[var(--line-hairline)] bg-[var(--bg-surface)] p-7 sm:p-10 shadow-sm"
               onMouseUp={captureTextSelection}
             >
               {doc.file_ext === 'md' && mdRenderMode === 'rendered' ? (
                 <MarkdownMath content={plainText} />
               ) : (
-                <pre
-                  ref={sourcePreRef}
-                  className="text-xs font-mono text-slate-200 leading-relaxed whitespace-pre-wrap select-text"
-                >
+                <pre className="type-sm font-code text-[var(--ink-primary)] leading-relaxed whitespace-pre-wrap select-text">
                   {plainText.split('\n').map((line, i) => (
-                    <div key={i} className="flex gap-4 hover:bg-slate-800/40 px-1 rounded-xs">
-                      <span className="select-none text-slate-600 w-8 text-right shrink-0">{i + 1}</span>
+                    <div key={i} className="flex gap-4 hover:bg-[var(--bg-subtle)] px-1 rounded-xs">
+                      <span className="select-none text-[var(--ink-tertiary)] tabular w-8 text-right shrink-0">
+                        {i + 1}
+                      </span>
                       <span className="flex-1">{line || ' '}</span>
                     </div>
                   ))}
@@ -851,129 +848,128 @@ export function PdfDualReader({
           )}
         </div>
 
-        {/* Right Sidebar: Current Selection & Saved Anchors */}
-        <aside className="w-72 border-l border-slate-800 bg-slate-900/80 p-4 overflow-y-auto space-y-4 shrink-0">
-          {selection && (
-            <div className="rounded-lg border border-emerald-500/50 bg-emerald-950/30 p-3 space-y-2">
-              <div className="flex items-center justify-between text-xs font-medium text-emerald-300">
-                <span>已捕获选区（{selection.mode === 'box' ? 'PDF 坐标框选' : '划选文本'}）</span>
-                <button
-                  type="button"
-                  onClick={() => setSelection(null)}
-                  className="text-slate-400 hover:text-slate-200 cursor-pointer"
-                >
-                  清除
-                </button>
-              </div>
-              {selection.cropPngBase64 && (
-                <img
-                  src={`data:image/png;base64,${selection.cropPngBase64}`}
-                  alt="框选裁图预览"
-                  className="w-full rounded border border-slate-700 bg-white max-h-40 object-contain"
-                />
-              )}
-              {selection.selectedText && (
-                <p className="text-xs text-slate-200 line-clamp-4 bg-slate-950/70 p-2 rounded">
-                  {selection.selectedText}
-                </p>
-              )}
-              <div className="grid grid-cols-3 gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => openActionModal('extract')}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-100 cursor-pointer"
-                >
-                  摘录
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openActionModal('card')}
-                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-100 cursor-pointer"
-                >
-                  制卡
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openActionModal('companion')}
-                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-[11px] text-white font-medium cursor-pointer"
-                >
-                  伴读
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="space-y-2">
-            <h3 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-              {isPdf ? `第 ${pageNum} 页锚点记录` : '文档锚点记录'} ({anchors.length})
-            </h3>
-            {anchors.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                划选文本或按 Alt+B 框选公式后，可保存为溯源摘录、闪卡或本机伴读锚点。
-              </p>
-            ) : (
-              anchors.map((a) => (
-                <div
-                  key={a.id}
-                  className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 space-y-1.5 text-xs"
-                >
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span className="font-mono">
-                      {a.page_number ? `P.${a.page_number}` : '文本偏移'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const textToCopy = `[MemoFlow ${doc.title}${a.page_number ? ` P.${a.page_number}` : ''}]\n${a.selected_text || '(公式裁图)'}\n${a.user_question ? `问题：${a.user_question}` : ''}`;
-                        void navigator.clipboard.writeText(textToCopy);
-                        onToast('已复制锚点上下文，可直接粘贴提问');
-                      }}
-                      className="inline-flex items-center gap-1 text-emerald-400 hover:text-emerald-300 cursor-pointer"
-                    >
-                      <Copy className="w-3 h-3" /> 复制
-                    </button>
-                  </div>
-                  {a.crop_blob_sha256 && cropPreviews[a.crop_blob_sha256] && (
-                    <img
-                      src={cropPreviews[a.crop_blob_sha256]}
-                      alt="保存的公式裁图"
-                      className="w-full rounded border border-slate-800 bg-white max-h-32 object-contain"
-                    />
-                  )}
-                  {a.selected_text && <p className="text-slate-300 line-clamp-3">{a.selected_text}</p>}
-                  {a.user_question && (
-                    <p className="text-emerald-300/90 text-[11px]">问：{a.user_question}</p>
-                  )}
+        {showInspector && (
+          <aside className="w-76 border-l border-[var(--line-hairline)] bg-[var(--bg-surface)] p-5 overflow-y-auto space-y-6 shrink-0">
+            {selection && (
+              <div className="pb-5 border-b border-[var(--line-hairline)] space-y-3">
+                <div className="flex items-center justify-between type-sm">
+                  <span className="font-semibold text-[var(--accent-ink)]">
+                    已捕获{selection.mode === 'box' ? '公式框选' : '划选文本'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelection(null)}
+                    className="text-[var(--ink-tertiary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  >
+                    清除
+                  </button>
                 </div>
-              ))
+                {selection.cropPngBase64 && (
+                  <img
+                    src={`data:image/png;base64,${selection.cropPngBase64}`}
+                    alt="公式裁图预览"
+                    className="w-full rounded border border-[var(--line-hairline)] bg-white max-h-40 object-contain"
+                  />
+                )}
+                {selection.selectedText && (
+                  <p className="type-sm text-[var(--ink-primary)] line-clamp-4 bg-[var(--bg-subtle)] p-2.5 rounded-md">
+                    {selection.selectedText}
+                  </p>
+                )}
+                <div className="flex items-center gap-3 type-sm">
+                  <button
+                    type="button"
+                    onClick={() => openActionModal('extract')}
+                    className="mf-btn text-[var(--ink-primary)] font-medium hover:underline cursor-pointer"
+                  >
+                    摘录
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openActionModal('card')}
+                    className="mf-btn text-[var(--ink-primary)] font-medium hover:underline cursor-pointer"
+                  >
+                    制卡
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openActionModal('companion')}
+                    className="mf-btn text-[var(--accent-ink)] font-semibold hover:underline cursor-pointer"
+                  >
+                    伴读
+                  </button>
+                </div>
+              </div>
             )}
-          </div>
-        </aside>
+
+            <div className="space-y-3">
+              <h2 className="type-heading tabular">
+                {isPdf ? `第 ${pageNum} 页锚点` : '文档锚点'} ({anchors.length})
+              </h2>
+              {anchors.length === 0 ? (
+                <p className="type-sm text-[var(--ink-secondary)]">
+                  划选文本或按 Alt+B 框选公式后，可保存为溯源概念、闪卡或本机伴读锚点。
+                </p>
+              ) : (
+                <div className="divide-y divide-[var(--line-hairline)]">
+                  {anchors.map((a) => (
+                    <div key={a.id} className="py-3.5 space-y-2 type-sm">
+                      <div className="flex items-center justify-between text-[var(--ink-secondary)] tabular">
+                        <span>{a.page_number ? `第 ${a.page_number} 页` : '文本偏移'}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const textToCopy = `[MemoFlow ${doc.title}${a.page_number ? ` P.${a.page_number}` : ''}]\n${a.selected_text || '(公式裁图)'}\n${a.user_question ? `问题：${a.user_question}` : ''}`;
+                            void navigator.clipboard.writeText(textToCopy);
+                            onToast('已复制锚点上下文');
+                          }}
+                          className="inline-flex items-center gap-1 text-[var(--accent-ink)] hover:underline cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" /> 复制
+                        </button>
+                      </div>
+                      {a.crop_blob_sha256 && cropPreviews[a.crop_blob_sha256] && (
+                        <img
+                          src={cropPreviews[a.crop_blob_sha256]}
+                          alt="保存的公式裁图"
+                          className="w-full rounded border border-[var(--line-hairline)] bg-white max-h-32 object-contain"
+                        />
+                      )}
+                      {a.selected_text && (
+                        <p className="text-[var(--ink-primary)] line-clamp-3">{a.selected_text}</p>
+                      )}
+                      {a.user_question && (
+                        <p className="text-[var(--accent-ink)]">问题：{a.user_question}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
       </div>
 
-      {/* Action Modal: Extract Topic / Create Item / Companion Anchor */}
+      {/* Action Modal */}
       {actionModal && selection && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4"
           onClick={() => setActionModal(null)}
         >
           <div
-            className="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl"
+            className="mf-reveal w-full max-w-lg rounded-xl border border-[var(--line-strong)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-emerald-400" />
-                {actionModal === 'extract'
-                  ? '摘录为溯源 Topic'
-                  : actionModal === 'card'
-                    ? '手工制作原子闪卡'
-                    : '确认设为本机伴读锚点（免截图提问）'}
-              </h3>
-            </div>
+            <h2 className="type-heading">
+              {actionModal === 'extract'
+                ? '摘录为溯源概念切片'
+                : actionModal === 'card'
+                  ? '手工制作原子闪卡'
+                  : '确认授权本机伴读锚点'}
+            </h2>
 
             {selection.cropPngBase64 && (
-              <div className="rounded-lg border border-slate-800 bg-white p-2 flex justify-center">
+              <div className="rounded-lg border border-[var(--line-hairline)] bg-white p-2 flex justify-center">
                 <img
                   src={`data:image/png;base64,${selection.cropPngBase64}`}
                   alt="即将保存的公式裁图"
@@ -983,99 +979,75 @@ export function PdfDualReader({
             )}
 
             {actionModal === 'companion' ? (
-              <div className="space-y-3 text-xs">
-                <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 space-y-1">
-                  <div>
-                    <strong>即将共享的来源：</strong>
-                    {doc.title} {selection.pageNumber ? `第 ${selection.pageNumber} 页` : ''}
-                  </div>
-                  <div>
-                    <strong>包含内容：</strong>
-                    {selection.selectedText ? `划选文本 (${selection.selectedText.length} 字)` : '仅当前框选公式裁图（不发送整本 PDF）'}
-                  </div>
-                </div>
-                <label className="block space-y-1">
-                  <span className="text-slate-300">你的卡壳点 / 问题（可选）</span>
-                  <textarea
-                    rows={3}
-                    value={modalQuestion}
-                    onChange={(e) => setModalQuestion(e.target.value)}
-                    placeholder="例如：这一步矩阵对角化为什么要求特征向量线性无关？"
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-emerald-500"
-                  />
-                </label>
+              <div className="space-y-3 type-sm">
+                <p className="text-[var(--ink-secondary)]">
+                  将仅共享《{doc.title}》{selection.pageNumber ? `第 ${selection.pageNumber} 页` : ''}的当前选区
+                  {selection.cropPngBase64 ? '与该公式裁图' : ''}（不发送整本 PDF）。
+                </p>
+                <textarea
+                  rows={3}
+                  value={modalQuestion}
+                  onChange={(e) => setModalQuestion(e.target.value)}
+                  placeholder="补充你的卡壳点或具体疑问（可选）"
+                  className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2.5 type-body text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent)]"
+                />
               </div>
             ) : (
-              <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="block space-y-1">
-                    <span className="text-slate-400">归属学科</span>
-                    <select
-                      value={modalTrackId}
-                      onChange={(e) => setModalTrackId(e.target.value)}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100"
-                    >
-                      {tracks.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-slate-400">归属章节（可选）</span>
-                    <select
-                      value={modalChapterId}
-                      onChange={(e) => setModalChapterId(e.target.value)}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100"
-                    >
-                      <option value="">未指定章节</option>
-                      {trackChapters.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+              <div className="space-y-3 type-sm">
+                <div className="grid grid-cols-2 gap-3">
+                  <select
+                    value={modalTrackId}
+                    onChange={(e) => setModalTrackId(e.target.value)}
+                    className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2 text-[var(--ink-primary)]"
+                  >
+                    {tracks.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={modalChapterId}
+                    onChange={(e) => setModalChapterId(e.target.value)}
+                    className="rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2 text-[var(--ink-primary)]"
+                  >
+                    <option value="">未指定章节</option>
+                    {trackChapters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
                 </div>
-                <label className="block space-y-1">
-                  <span className="text-slate-400">标题</span>
-                  <input
-                    value={modalTitle}
-                    onChange={(e) => setModalTitle(e.target.value)}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-slate-100"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-slate-400">
-                    {actionModal === 'card' ? '闪卡正面（支持 $LaTeX$ 与 {{c1::挖空}}）' : '摘录正文（支持 Markdown + $LaTeX$）'}
-                  </span>
-                  <textarea
-                    rows={4}
-                    value={modalContent}
-                    onChange={(e) => setModalContent(e.target.value)}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono text-slate-100"
-                  />
-                </label>
+                <input
+                  value={modalTitle}
+                  onChange={(e) => setModalTitle(e.target.value)}
+                  placeholder="标题"
+                  className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2 type-body text-[var(--ink-primary)]"
+                />
+                <textarea
+                  rows={4}
+                  value={modalContent}
+                  onChange={(e) => setModalContent(e.target.value)}
+                  className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2 font-code text-[var(--ink-primary)]"
+                />
                 {actionModal === 'card' && (
-                  <label className="block space-y-1">
-                    <span className="text-slate-400">闪卡背面 / 标准答案</span>
-                    <textarea
-                      rows={3}
-                      value={modalAnswer}
-                      onChange={(e) => setModalAnswer(e.target.value)}
-                      className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm font-mono text-slate-100"
-                    />
-                  </label>
+                  <textarea
+                    rows={3}
+                    value={modalAnswer}
+                    onChange={(e) => setModalAnswer(e.target.value)}
+                    placeholder="标准答案"
+                    className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2 font-code text-[var(--ink-primary)]"
+                  />
                 )}
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={() => setActionModal(null)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
+                className="mf-btn px-4 py-2 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] type-sm cursor-pointer"
               >
                 取消
               </button>
@@ -1083,43 +1055,40 @@ export function PdfDualReader({
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleConfirmAction()}
-                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-medium text-white cursor-pointer"
+                className="mf-btn px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white type-sm font-medium cursor-pointer"
               >
-                {submitting ? '提交中...' : actionModal === 'companion' ? '授权并设为本机伴读锚点' : '确认保存'}
+                {submitting ? '提交中...' : actionModal === 'companion' ? '授权并设为伴读锚点' : '确认保存'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* PDF Bookmark/TOC Preview & Import Modal */}
+      {/* TOC Modal */}
       {showTocModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[2px] flex items-center justify-center p-4"
           onClick={() => setShowTocModal(false)}
         >
           <div
-            className="w-full max-w-xl rounded-xl border border-slate-700 bg-slate-900 p-5 space-y-4 shadow-2xl"
+            className="mf-reveal w-full max-w-xl rounded-xl border border-[var(--line-strong)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-semibold text-slate-100">预览 PDF 书签目录并一键建章</h3>
-            <label className="block text-xs space-y-1">
-              <span className="text-slate-400">导入到学科</span>
-              <select
-                value={modalTrackId}
-                onChange={(e) => setModalTrackId(e.target.value)}
-                className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100"
-              >
-                {tracks.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+            <h2 className="type-heading">预览 PDF 书签目录并建章</h2>
+            <select
+              value={modalTrackId}
+              onChange={(e) => setModalTrackId(e.target.value)}
+              className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--line-strong)] px-3 py-2 type-sm text-[var(--ink-primary)]"
+            >
+              {tracks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+            <div className="max-h-72 overflow-y-auto divide-y divide-[var(--line-hairline)] border-t border-b border-[var(--line-hairline)]">
               {outlineCandidates.map((c, idx) => (
-                <div key={idx} className="flex items-center gap-2 text-xs bg-slate-950 p-2 rounded border border-slate-800">
+                <div key={idx} className="flex items-center gap-2.5 py-2.5 type-sm">
                   <input
                     type="checkbox"
                     checked={c.selected}
@@ -1136,9 +1105,9 @@ export function PdfDualReader({
                         prev.map((item, i) => (i === idx ? { ...item, title: e.target.value } : item)),
                       )
                     }
-                    className="flex-1 bg-transparent text-slate-100 focus:outline-none border-b border-transparent focus:border-emerald-500"
+                    className="flex-1 bg-transparent text-[var(--ink-primary)] focus:outline-none"
                   />
-                  <span className="text-slate-500 font-mono">P.</span>
+                  <span className="text-[var(--ink-tertiary)]">页</span>
                   <input
                     type="number"
                     min={1}
@@ -1149,9 +1118,9 @@ export function PdfDualReader({
                         prev.map((item, i) => (i === idx ? { ...item, pageStart: Number(e.target.value) || 1 } : item)),
                       )
                     }
-                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-center font-mono text-slate-200"
+                    className="w-14 bg-[var(--bg-canvas)] border border-[var(--line-strong)] rounded px-1.5 py-1 text-center tabular text-[var(--ink-primary)]"
                   />
-                  <span className="text-slate-500">–</span>
+                  <span className="text-[var(--ink-tertiary)]">~</span>
                   <input
                     type="number"
                     min={1}
@@ -1162,7 +1131,7 @@ export function PdfDualReader({
                         prev.map((item, i) => (i === idx ? { ...item, pageEnd: Number(e.target.value) || 1 } : item)),
                       )
                     }
-                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-center font-mono text-slate-200"
+                    className="w-14 bg-[var(--bg-canvas)] border border-[var(--line-strong)] rounded px-1.5 py-1 text-center tabular text-[var(--ink-primary)]"
                   />
                 </div>
               ))}
@@ -1171,7 +1140,7 @@ export function PdfDualReader({
               <button
                 type="button"
                 onClick={() => setShowTocModal(false)}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300 cursor-pointer"
+                className="mf-btn px-4 py-2 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] type-sm cursor-pointer"
               >
                 取消
               </button>
@@ -1179,9 +1148,9 @@ export function PdfDualReader({
                 type="button"
                 disabled={submitting}
                 onClick={() => void handleImportToc()}
-                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white cursor-pointer"
+                className="mf-btn px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium cursor-pointer"
               >
-                {submitting ? '导入中...' : '确认建章'}
+                确认建章
               </button>
             </div>
           </div>
