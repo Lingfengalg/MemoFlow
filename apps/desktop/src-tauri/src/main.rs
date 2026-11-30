@@ -14,7 +14,12 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{ipc::Response, RunEvent, State};
+use tauri::{
+    ipc::Response,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, RunEvent, State, WindowEvent,
+};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -53,9 +58,119 @@ struct EngineConnection {
     lease_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopPrefs {
+    close_to_tray: bool,
+}
+
+impl Default for DesktopPrefs {
+    fn default() -> Self {
+        Self {
+            close_to_tray: true,
+        }
+    }
+}
+
 struct AppBridgeState {
     data_dir: PathBuf,
     conn: Arc<Mutex<Option<EngineConnection>>>,
+    prefs: Arc<Mutex<DesktopPrefs>>,
+}
+
+fn load_desktop_prefs(data_dir: &Path) -> DesktopPrefs {
+    let p = data_dir.join("desktop-prefs.json");
+    fs::read_to_string(p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<DesktopPrefs>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_desktop_prefs(data_dir: &Path, prefs: &DesktopPrefs) -> Result<(), String> {
+    fs::create_dir_all(data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
+    let p = data_dir.join("desktop-prefs.json");
+    let raw = serde_json::to_string_pretty(prefs).map_err(|e| format!("Serialize prefs failed: {e}"))?;
+    fs::write(p, raw).map_err(|e| format!("Write prefs failed: {e}"))
+}
+
+#[cfg(windows)]
+const AUTOSTART_REG_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTOSTART_VALUE_NAME: &str = "MemoFlow";
+
+#[cfg(windows)]
+fn is_windows_autostart_enabled() -> bool {
+    let mut cmd = Command::new("reg");
+    cmd.args(["query", AUTOSTART_REG_KEY, "/v", AUTOSTART_VALUE_NAME])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_windows_autostart_enabled() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn set_windows_autostart(enabled: bool) -> Result<bool, String> {
+    if enabled {
+        let exe = env::current_exe().map_err(|e| format!("Cannot locate current executable: {e}"))?;
+        let launch_cmd = format!("\"{}\" --minimized", exe.to_string_lossy());
+        let mut cmd = Command::new("reg");
+        cmd.args([
+            "add",
+            AUTOSTART_REG_KEY,
+            "/v",
+            AUTOSTART_VALUE_NAME,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &launch_cmd,
+            "/f",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+        let status = cmd.status().map_err(|e| format!("Failed to run reg.exe: {e}"))?;
+        if !status.success() {
+            return Err("Failed to enable per-user auto-start in HKCU Run registry key".to_string());
+        }
+        Ok(true)
+    } else {
+        let mut cmd = Command::new("reg");
+        cmd.args(["delete", AUTOSTART_REG_KEY, "/v", AUTOSTART_VALUE_NAME, "/f"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
+        Ok(false)
+    }
+}
+
+#[cfg(not(windows))]
+fn set_windows_autostart(_enabled: bool) -> Result<bool, String> {
+    Ok(false)
+}
+
+fn detect_antigravity_plugin() -> (bool, String) {
+    let home = env::var("USERPROFILE")
+        .or_else(|_| env::var("HOME"))
+        .ok()
+        .map(PathBuf::from);
+    if let Some(h) = home {
+        let installed = h
+            .join(".gemini")
+            .join("config")
+            .join("plugins")
+            .join("memoflow")
+            .join("plugin.json");
+        if installed.exists() {
+            return (true, "已在 Antigravity 插件目录检测到 memoflow".to_string());
+        }
+    }
+    (false, "未安装到 Antigravity（可从 dist-plugin 手动安装，离线学习不受影响）".to_string())
 }
 
 fn resolve_data_dir() -> PathBuf {
@@ -304,6 +419,8 @@ fn validate_allowed_business_route(method: &str, path: &str) -> Result<(), Strin
         "/api/heatmap",
         "/api/focus/",
         "/api/export/bundle",
+        "/api/export/markdown-preview",
+        "/api/diagnostics",
         "/api/sync/",
         "/api/blobs/",
         "/api/cache/",
@@ -551,6 +668,69 @@ fn pick_and_restore_backup(state: State<'_, AppBridgeState>) -> Result<Value, St
     }
 }
 
+/// Native folder picker -> exports portable readable Markdown + JSON archive into chosen folder.
+#[tauri::command]
+fn pick_and_export_markdown(state: State<'_, AppBridgeState>) -> Result<Value, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("选择导出可读 Markdown 与 JSON 文件夹")
+        .pick_folder();
+    let Some(dir) = picked else {
+        return Ok(serde_json::json!({ "cancelled": true }));
+    };
+    let conn = get_active_conn(&state)?;
+    let url = format!("http://127.0.0.1:{}/api/export/markdown", conn.port);
+    match http_agent()
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", conn.token))
+        .send_json(serde_json::json!({ "destDir": dir.to_string_lossy() }))
+    {
+        Ok(r) => r.into_json::<Value>().map_err(|e| format!("Invalid export response: {e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            Err(format!("Export failed ({code}): {}", r.into_string().unwrap_or_default()))
+        }
+        Err(e) => Err(format!("Export error: {e}")),
+    }
+}
+
+#[tauri::command]
+fn get_desktop_prefs(state: State<'_, AppBridgeState>) -> Result<Value, String> {
+    let close_to_tray = state
+        .prefs
+        .lock()
+        .map(|g| g.close_to_tray)
+        .unwrap_or(true);
+    let auto_start = is_windows_autostart_enabled();
+    let (plugin_installed, plugin_status) = detect_antigravity_plugin();
+    Ok(serde_json::json!({
+        "closeToTray": close_to_tray,
+        "autoStart": auto_start,
+        "pluginInstalled": plugin_installed,
+        "pluginStatus": plugin_status,
+        "installScope": "currentUser",
+        "uninstallPreservesData": true
+    }))
+}
+
+#[tauri::command]
+fn set_desktop_prefs(
+    state: State<'_, AppBridgeState>,
+    close_to_tray: Option<bool>,
+    auto_start: Option<bool>,
+) -> Result<Value, String> {
+    if let Some(ctt) = close_to_tray {
+        let mut guard = state
+            .prefs
+            .lock()
+            .map_err(|_| "Desktop prefs lock poisoned".to_string())?;
+        guard.close_to_tray = ctt;
+        save_desktop_prefs(&state.data_dir, &guard)?;
+    }
+    if let Some(auto) = auto_start {
+        set_windows_autostart(auto)?;
+    }
+    get_desktop_prefs(state)
+}
+
 fn run_phase0_cli_probe() -> Result<(), String> {
     let data_dir = resolve_data_dir();
     let conn = ensure_engine_running(&data_dir, 800)?;
@@ -604,8 +784,11 @@ fn main() {
     }
 
     let data_dir = resolve_data_dir();
+    let start_minimized = env::args().any(|a| a == "--minimized");
     let conn_arc: Arc<Mutex<Option<EngineConnection>>> = Arc::new(Mutex::new(None));
+    let prefs_arc: Arc<Mutex<DesktopPrefs>> = Arc::new(Mutex::new(load_desktop_prefs(&data_dir)));
     let stop_flag = Arc::new(AtomicBool::new(false));
+    let quitting_flag = Arc::new(AtomicBool::new(false));
 
     if let Ok(initial_conn) = ensure_engine_running(&data_dir, 15_000) {
         if let Ok(mut guard) = conn_arc.lock() {
@@ -637,10 +820,84 @@ fn main() {
         }
     });
 
+    let tray_quit_flag = Arc::clone(&quitting_flag);
+    let close_prefs = Arc::clone(&prefs_arc);
+    let close_quit_flag = Arc::clone(&quitting_flag);
+
     let app = tauri::Builder::default()
         .manage(AppBridgeState {
             data_dir,
             conn: Arc::clone(&conn_arc),
+            prefs: Arc::clone(&prefs_arc),
+        })
+        .setup(move |app| {
+            let show_item = MenuItem::with_id(app, "show", "显示 MemoFlow 主窗口", true, None::<&str>)?;
+            let hide_item = MenuItem::with_id(app, "hide", "隐藏到系统托盘", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "彻底退出 MemoFlow", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("memoflow-tray")
+                .tooltip("MemoFlow 渐进研习")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(move |app_handle, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "hide" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.hide();
+                        }
+                    }
+                    "quit" => {
+                        tray_quit_flag.store(true, Ordering::Relaxed);
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if let Some(win) = tray.app_handle().get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app)?;
+
+            if start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let is_quitting = close_quit_flag.load(Ordering::Relaxed);
+                let close_to_tray = close_prefs
+                    .lock()
+                    .map(|g| g.close_to_tray)
+                    .unwrap_or(true);
+                if !is_quitting && close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             engine_status,
@@ -651,7 +908,10 @@ fn main() {
             engine_fetch_blob_base64,
             pick_and_import_document,
             pick_and_create_backup,
-            pick_and_restore_backup
+            pick_and_restore_backup,
+            pick_and_export_markdown,
+            get_desktop_prefs,
+            set_desktop_prefs
         ])
         .build(tauri::generate_context!())
         .expect("error while building MemoFlow Tauri application");

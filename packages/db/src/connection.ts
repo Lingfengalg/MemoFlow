@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifySearchQuery } from '@memoflow/core';
 
@@ -43,6 +44,7 @@ export interface MemoFlowDatabase {
   dbPath: string;
   schemaVersion: number;
   searchBackend: SearchBackend;
+  preMigrationBackupDir: string | null;
   close: () => void;
 }
 
@@ -53,6 +55,63 @@ function defaultMigrationsDir(): string {
 
 function loadMigrationSql(migrationsDir: string, filename: string): string {
   return readFileSync(resolve(migrationsDir, filename), 'utf8');
+}
+
+function escapeSqliteString(val: string): string {
+  return val.replaceAll("'", "''");
+}
+
+/**
+ * Section 6.4 & Phase 4: Before applying any irreversible schema migration to an existing
+ * on-disk database, automatically create a verified `VACUUM INTO` pre-migration snapshot.
+ */
+function createPreMigrationBackup(
+  db: DatabaseSync,
+  dbPath: string,
+  fromVersion: number,
+  toVersion: number,
+): string {
+  const dataDir = dirname(resolve(dbPath));
+  const backupDir = join(
+    dataDir,
+    'upgrade-backups',
+    `pre-v${fromVersion}-to-v${toVersion}-${Date.now()}`,
+  );
+  mkdirSync(backupDir, { recursive: true });
+  const snapPath = join(backupDir, 'memoflow.db');
+  db.exec(`VACUUM INTO '${escapeSqliteString(snapPath)}';`);
+
+  const bytes = readFileSync(snapPath);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+  const verifyDb = new DatabaseSync(snapPath, { readOnly: true });
+  try {
+    const ic = verifyDb.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    if (ic.integrity_check !== 'ok') {
+      throw new Error(`Pre-migration safety backup failed integrity_check: ${ic.integrity_check}`);
+    }
+  } finally {
+    verifyDb.close();
+  }
+
+  writeFileSync(
+    join(backupDir, 'upgrade-meta.json'),
+    JSON.stringify(
+      {
+        createdAt: Date.now(),
+        fromSchemaVersion: fromVersion,
+        toSchemaVersion: toVersion,
+        dbFile: 'memoflow.db',
+        dbSha256: sha256,
+        dbSizeBytes: bytes.byteLength,
+        verifiedIntegrityOk: true,
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  );
+  return backupDir;
 }
 
 /**
@@ -78,6 +137,29 @@ export function probeTrigramSupport(): boolean {
 export function openMemoFlowDatabase(options: OpenDatabaseOptions): MemoFlowDatabase {
   const migrationsDir = options.migrationsDir ?? defaultMigrationsDir();
   const synchronousMode = options.synchronous ?? 'FULL';
+
+  // Read-only future-schema guard BEFORE opening read-write or modifying PRAGMAs:
+  // guarantees an older binary NEVER mutates even a single byte of a newer-schema database.
+  if (options.dbPath !== ':memory:' && existsSync(options.dbPath)) {
+    const ro = new DatabaseSync(options.dbPath, { readOnly: true });
+    try {
+      const hasMig = ro
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`)
+        .get();
+      if (hasMig) {
+        const row = ro
+          .prepare('SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations')
+          .get() as { v: number };
+        const found = Number(row.v);
+        if (found > LATEST_SCHEMA_VERSION) {
+          throw new FutureSchemaVersionError(found, LATEST_SCHEMA_VERSION);
+        }
+      }
+    } finally {
+      ro.close();
+    }
+  }
+
   const db = new DatabaseSync(options.dbPath);
 
   // Configure PRAGMAs outside transactions before any migration
@@ -103,6 +185,22 @@ export function openMemoFlowDatabase(options: OpenDatabaseOptions): MemoFlowData
   if (schemaVersion > LATEST_SCHEMA_VERSION) {
     db.close();
     throw new FutureSchemaVersionError(schemaVersion, LATEST_SCHEMA_VERSION);
+  }
+
+  // Automatic pre-migration consistent backup for existing on-disk databases being upgraded
+  let preMigrationBackupDir: string | null = null;
+  if (
+    options.dbPath !== ':memory:' &&
+    schemaVersion > 0 &&
+    schemaVersion < LATEST_SCHEMA_VERSION &&
+    existsSync(options.dbPath)
+  ) {
+    preMigrationBackupDir = createPreMigrationBackup(
+      db,
+      options.dbPath,
+      schemaVersion,
+      LATEST_SCHEMA_VERSION,
+    );
   }
 
   // Migration 1: Core schema
@@ -180,6 +278,7 @@ export function openMemoFlowDatabase(options: OpenDatabaseOptions): MemoFlowData
     dbPath: options.dbPath,
     schemaVersion,
     searchBackend,
+    preMigrationBackupDir,
     close: () => {
       db.close();
     },

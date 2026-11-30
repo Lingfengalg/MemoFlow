@@ -262,7 +262,39 @@ export const memoApi = {
     invoke<{ cancelled?: boolean; ok?: boolean; targetDataDir?: string; restoredBlobs?: number; elapsedMs?: number }>(
       'pick_and_restore_backup',
     ),
+  pickAndExportMarkdown: () =>
+    invoke<{
+      cancelled?: boolean;
+      destDir?: string;
+      exportedAt?: number;
+      stats?: { tracks: number; chapters: number; documents: number; nodes: number; reviewLogs: number; filesCount: number };
+    }>('pick_and_export_markdown'),
+  getDesktopPrefs: () =>
+    invoke<{
+      closeToTray: boolean;
+      autoStart: boolean;
+      pluginInstalled: boolean;
+      pluginStatus: string;
+      installScope: string;
+      uninstallPreservesData: boolean;
+    }>('get_desktop_prefs'),
+  setDesktopPrefs: (input: { closeToTray?: boolean; autoStart?: boolean }) =>
+    invoke<{
+      closeToTray: boolean;
+      autoStart: boolean;
+      pluginInstalled: boolean;
+      pluginStatus: string;
+      installScope: string;
+      uninstallPreservesData: boolean;
+    }>('set_desktop_prefs', input),
   exportBundle: () => apiCall<unknown>('GET', '/api/export/bundle'),
+  exportMarkdownPreview: () =>
+    apiCall<{
+      exportedAt: number;
+      stats: { tracks: number; chapters: number; documents: number; nodes: number; reviewLogs: number; filesCount: number };
+      files: Array<{ relPath: string; content: string }>;
+    }>('GET', '/api/export/markdown-preview'),
+  getDiagnostics: () => apiCall<Record<string, unknown>>('GET', '/api/diagnostics'),
 
   getSyncStatus: () => apiCall<SyncStatusSnapshot>('GET', '/api/sync/status'),
   updateSyncConfig: (input: {

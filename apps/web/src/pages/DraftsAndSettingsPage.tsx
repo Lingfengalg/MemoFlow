@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { memoApi, newOpId } from '../lib/api';
+import { isTauriRuntime, memoApi, newOpId } from '../lib/api';
 import type {
   AppSettings,
   EngineStatus,
@@ -29,6 +29,14 @@ export function DraftsAndSettingsPage({
   const [syncUrl, setSyncUrl] = useState('');
   const [syncToken, setSyncToken] = useState('');
   const [syncEnabled, setSyncEnabled] = useState(false);
+  const [desktopPrefs, setDesktopPrefs] = useState<{
+    closeToTray: boolean;
+    autoStart: boolean;
+    pluginInstalled: boolean;
+    pluginStatus: string;
+    installScope: string;
+    uninstallPreservesData: boolean;
+  } | null>(null);
 
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -40,12 +48,13 @@ export function DraftsAndSettingsPage({
 
   async function loadAll() {
     try {
-      const [dRes, lRes, sRes, syncRes, cfRes] = await Promise.all([
+      const [dRes, lRes, sRes, syncRes, cfRes, prefsRes] = await Promise.all([
         memoApi.listDrafts(),
         memoApi.listNodes({ leechOnly: true, status: 'active' }),
         memoApi.getSettings(),
         memoApi.getSyncStatus().catch(() => null),
         memoApi.listSyncConflicts().catch(() => ({ conflicts: [] })),
+        isTauriRuntime() ? memoApi.getDesktopPrefs().catch(() => null) : Promise.resolve(null),
       ]);
       setDrafts(dRes.drafts);
       setLeeches(lRes.nodes);
@@ -56,6 +65,9 @@ export function DraftsAndSettingsPage({
         setSyncEnabled(syncRes.enabled);
       }
       setConflicts(cfRes.conflicts);
+      if (prefsRes) {
+        setDesktopPrefs(prefsRes);
+      }
       if (dRes.drafts.length > 0 && (!activeDraftId || !dRes.drafts.some((d) => d.id === activeDraftId))) {
         selectDraft(dRes.drafts[0]!);
       } else if (dRes.drafts.length === 0) {
@@ -176,6 +188,65 @@ export function DraftsAndSettingsPage({
       onToast('已导出可读 JSON 数据包');
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleExportMarkdown() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (isTauriRuntime()) {
+        const res = await memoApi.pickAndExportMarkdown();
+        if (res.cancelled) return;
+        const msg = `可读 Markdown 导出完成：共写入 ${res.stats?.filesCount ?? 0} 个文件（${res.stats?.nodes ?? 0} 个节点、${res.stats?.tracks ?? 0} 个学科）`;
+        setLastBackupMsg(msg);
+        onToast(msg);
+      } else {
+        const pkg = await memoApi.exportMarkdownPreview();
+        const combined = pkg.files.map((f) => `===== ${f.relPath} =====\n${f.content}`).join('\n\n');
+        const blob = new Blob([combined], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `memoflow-markdown-export-${new Date().toISOString().slice(0, 10)}.md`;
+        a.click();
+        URL.revokeObjectURL(url);
+        onToast(`已导出可读 Markdown 汇总（${pkg.stats.filesCount} 个文件）`);
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportDiagnostics() {
+    try {
+      const diag = await memoApi.getDiagnostics();
+      const blob = new Blob([JSON.stringify(diag, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `memoflow-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      onToast('已导出脱敏诊断报告（不含令牌、正文、答案与本机路径）');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleToggleDesktopPref(patch: { closeToTray?: boolean; autoStart?: boolean }) {
+    if (!isTauriRuntime() || busy) return;
+    setBusy(true);
+    try {
+      const updated = await memoApi.setDesktopPrefs(patch);
+      setDesktopPrefs(updated);
+      onToast('桌面常驻与启动偏好已更新');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -738,14 +809,76 @@ export function DraftsAndSettingsPage({
               </button>
               <button
                 type="button"
+                disabled={busy}
+                onClick={() => void handleExportMarkdown()}
+                className="mf-btn type-sm font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline underline-offset-4 cursor-pointer"
+              >
+                导出可读 Markdown
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleExportJson()}
                 className="mf-btn type-sm text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:underline underline-offset-4 cursor-pointer"
               >
                 导出可读 JSON
               </button>
+              <button
+                type="button"
+                onClick={() => void handleExportDiagnostics()}
+                className="mf-btn type-sm text-[var(--ink-tertiary)] hover:text-[var(--ink-primary)] hover:underline underline-offset-4 cursor-pointer"
+              >
+                导出脱敏诊断
+              </button>
             </div>
+            <p className="type-sm text-[var(--ink-tertiary)]">
+              Markdown 与 JSON 导出用于通用阅读和迁移，不代替完整一致备份；软件升级前会自动创建验证过的升级前快照。
+            </p>
             {lastBackupMsg && (
               <p className="type-sm text-[var(--accent-ink)] tabular">{lastBackupMsg}</p>
+            )}
+          </section>
+
+          {/* Desktop Tray & Non-Admin Auto-Start */}
+          <section className="py-7 space-y-4">
+            <div className="space-y-1">
+              <h2 className="type-heading">系统托盘与开机自启</h2>
+              <p className="type-sm text-[var(--ink-secondary)]">
+                开机自启写入当前用户启动项（无需管理员权限），并以隐藏到系统托盘的方式静默就绪；卸载程序默认保留全部学习资料目录。
+              </p>
+            </div>
+            {desktopPrefs ? (
+              <div className="space-y-3 type-sm">
+                <label className="flex items-center justify-between gap-4 py-2 cursor-pointer">
+                  <div>
+                    <div className="font-medium text-[var(--ink-primary)]">点击关闭按钮时最小化到系统托盘</div>
+                    <div className="text-[var(--ink-secondary)]">保留学习计时与伴读连接；需要退出时在托盘右键选择“彻底退出”。</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={desktopPrefs.closeToTray}
+                    onChange={(e) => void handleToggleDesktopPref({ closeToTray: e.target.checked })}
+                    className="accent-[var(--accent)] w-4 h-4 shrink-0"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-4 py-2 border-t border-[var(--line-hairline)] cursor-pointer">
+                  <div>
+                    <div className="font-medium text-[var(--ink-primary)]">登录 Windows 时自动启动（仅当前用户）</div>
+                    <div className="text-[var(--ink-secondary)]">无需管理员权限，自动以托盘模式启动。</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={desktopPrefs.autoStart}
+                    onChange={(e) => void handleToggleDesktopPref({ autoStart: e.target.checked })}
+                    className="accent-[var(--accent)] w-4 h-4 shrink-0"
+                  />
+                </label>
+              </div>
+            ) : (
+              <p className="type-sm text-[var(--ink-tertiary)]">
+                当前为浏览器开发预览模式；系统托盘与当前用户开机自启开关在 Windows 桌面安装包中自动启用。
+              </p>
             )}
           </section>
 
@@ -863,7 +996,13 @@ export function DraftsAndSettingsPage({
               </div>
               <div className="py-3 flex justify-between gap-4">
                 <dt className="text-[var(--ink-secondary)]">Antigravity 伴读联动（可选）</dt>
-                <dd className="text-[var(--ink-secondary)]">未启用，本机离线阅读与保存锚点不受影响</dd>
+                <dd className={desktopPrefs?.pluginInstalled ? 'text-[var(--accent-ink)] font-medium' : 'text-[var(--ink-secondary)]'}>
+                  {desktopPrefs ? desktopPrefs.pluginStatus : '未启用，本机离线阅读与保存锚点不受影响'}
+                </dd>
+              </div>
+              <div className="py-3 flex justify-between gap-4">
+                <dt className="text-[var(--ink-secondary)]">安装与卸载资料策略</dt>
+                <dd className="text-[var(--ink-primary)]">非管理员当前用户安装 · 卸载默认保留全部资料与备份</dd>
               </div>
               <div className="py-3 flex justify-between gap-4">
                 <dt className="text-[var(--ink-secondary)]">自部署 VPS 同步（可选）</dt>

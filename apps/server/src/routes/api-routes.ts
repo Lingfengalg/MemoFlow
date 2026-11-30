@@ -3,13 +3,21 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ulid } from 'ulid';
 import { z } from 'zod';
 import {
+  MEMOFLOW_ENGINE_VERSION,
+  MEMOFLOW_PROTOCOL_VERSION,
+  MEMOFLOW_SYNC_PROTOCOL_VERSION,
+} from '@memoflow/core';
+import {
   assertValidSha256,
+  buildReadableMarkdownExport,
   createConsistentBackup,
   DomainConflictError,
   DomainNotFoundError,
   DomainValidationError,
   IdempotencyConflictError,
+  probeDatabaseCapabilities,
   restoreBackupToEmptyDir,
+  writeReadableMarkdownExport,
   type MemoFlowStore,
 } from '@memoflow/db';
 import type { LeaseManager } from '../leases.js';
@@ -610,6 +618,65 @@ export function registerDomainRoutes(
   });
 
   server.get('/api/export/bundle', async () => store.exportReadableBundle());
+
+  server.get('/api/export/markdown-preview', async () => buildReadableMarkdownExport(store));
+
+  server.post('/api/export/markdown', async (request, reply) => {
+    const schema = z.object({ destDir: z.string().min(1) });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) return reply.code(422).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+    return runWrite(reply, () => writeReadableMarkdownExport(store, parsed.data.destDir));
+  });
+
+  // Section 9: Privacy-safe diagnostics — strictly excludes tokens, passwords, host paths, notes, answers, and blob content
+  server.get('/api/diagnostics', async () => {
+    const probe = probeDatabaseCapabilities(store.handle);
+    const countOf = (sql: string): number =>
+      Number((store.handle.db.prepare(sql).get() as { c: number }).c);
+    const sync = syncWorker ? syncWorker.getStatus() : null;
+    return {
+      generatedAt: Date.now(),
+      engineVersion: MEMOFLOW_ENGINE_VERSION,
+      protocolVersion: MEMOFLOW_PROTOCOL_VERSION,
+      syncProtocolVersion: MEMOFLOW_SYNC_PROTOCOL_VERSION,
+      schemaVersion: probe.schemaVersion,
+      searchBackend: probe.searchBackend,
+      sqliteVersion: probe.sqliteVersion,
+      journalMode: probe.journalMode,
+      synchronous: probe.synchronous,
+      foreignKeys: probe.foreignKeys,
+      integrityCheck: probe.integrityCheck,
+      foreignKeyViolations: probe.foreignKeyViolations,
+      counts: {
+        tracks: countOf('SELECT count(*) AS c FROM tracks WHERE deleted_at IS NULL'),
+        chapters: countOf('SELECT count(*) AS c FROM chapters WHERE deleted_at IS NULL'),
+        documents: countOf('SELECT count(*) AS c FROM documents WHERE deleted_at IS NULL'),
+        nodes: countOf('SELECT count(*) AS c FROM nodes WHERE deleted_at IS NULL'),
+        reviewLogs: countOf('SELECT count(*) AS c FROM review_logs'),
+        activityEvents: countOf('SELECT count(*) AS c FROM activity_events'),
+        blobsCachedLocal: countOf('SELECT count(*) AS c FROM local_blob_cache WHERE local_present = 1'),
+        blobsTotal: countOf('SELECT count(*) AS c FROM blobs'),
+      },
+      sync: sync
+        ? {
+            enabled: sync.enabled,
+            vaultEpoch: sync.vaultEpoch,
+            pullCursor: sync.pullCursor,
+            remoteHeadSeq: sync.remoteHeadSeq,
+            pendingOutboxCount: sync.pendingOutboxCount,
+            blockedConflictCount: sync.blockedConflictCount,
+            unresolvedConflictsCount: sync.unresolvedConflictsCount,
+            pendingUploadBlobsCount: sync.pendingUploadBlobsCount,
+            missingLocalBlobsCount: sync.missingLocalBlobsCount,
+            lastSuccessAt: sync.lastSuccessAt,
+            lastErrorCode: sync.lastErrorCode,
+            authInvalid: sync.authInvalid,
+            epochMismatch: sync.epochMismatch,
+            vaultMismatch: sync.vaultMismatch,
+          }
+        : null,
+    };
+  });
 
   // ---------- Phase 3 Local Sync Control & Safe Blob Cache Management ----------
   if (syncWorker) {
