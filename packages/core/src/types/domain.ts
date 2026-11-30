@@ -71,8 +71,8 @@ export interface ProtocolVersionInfo {
   engine_version: string;
 }
 
-export const MEMOFLOW_PROTOCOL_VERSION = '1.0.0-phase0';
-export const MEMOFLOW_SCHEMA_VERSION = 2;
+export const MEMOFLOW_PROTOCOL_VERSION = '1.0.0';
+export const MEMOFLOW_SCHEMA_VERSION = 3;
 export const MEMOFLOW_ENGINE_VERSION = '0.1.0';
 export const DEFAULT_STUDY_TZ = 'Asia/Shanghai';
 export const DEFAULT_STUDY_CUTOFF_HOUR = 4;

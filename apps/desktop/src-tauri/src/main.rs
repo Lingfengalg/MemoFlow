@@ -19,7 +19,7 @@ use tauri::{ipc::Response, RunEvent, State};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-const EXPECTED_PROTOCOL_VERSION: &str = "1.0.0-phase0";
+const EXPECTED_PROTOCOL_VERSION: &str = "1.0.0";
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -304,6 +304,9 @@ fn validate_allowed_business_route(method: &str, path: &str) -> Result<(), Strin
         "/api/heatmap",
         "/api/focus/",
         "/api/export/bundle",
+        "/api/sync/",
+        "/api/blobs/",
+        "/api/cache/",
     ];
     if !allowed_prefixes.iter().any(|p| path.starts_with(p)) {
         return Err(format!("API route '{path}' is not exposed to WebView IPC"));

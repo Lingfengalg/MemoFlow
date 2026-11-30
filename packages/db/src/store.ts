@@ -35,6 +35,7 @@ import {
   type QueueMode,
   type QueueNodeCandidate,
   type RawActivityEvent,
+  type SyncMutation,
   type TopicReviewAction,
   type TopicStatus,
 } from '@memoflow/core';
@@ -47,6 +48,11 @@ import {
   runIdempotentCommand,
   type CommandOutcome,
 } from './receipts.js';
+import {
+  enqueueOutboxEnvelopeInTx,
+  getLocalBaseOpId,
+  pickAllowedSyncFields,
+} from './sync-capture.js';
 
 export interface AppSettings {
   studyTz: string;
@@ -259,29 +265,51 @@ export class MemoFlowStore {
         `INSERT INTO app_settings(key, value_json) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
       );
+      const updatedKeys: string[] = [];
       if (patch.studyTz !== undefined) {
         // Validate IANA timezone
         new Intl.DateTimeFormat('en-CA', { timeZone: patch.studyTz }).format(new Date());
         upsert.run('study_tz', JSON.stringify(patch.studyTz));
+        updatedKeys.push('study_tz');
       }
       if (patch.cutoffHour !== undefined) {
         if (!Number.isInteger(patch.cutoffHour) || patch.cutoffHour < 0 || patch.cutoffHour > 12) {
           throw new DomainValidationError('cutoffHour must be an integer between 0 and 12');
         }
         upsert.run('cutoff_hour', JSON.stringify(patch.cutoffHour));
+        updatedKeys.push('cutoff_hour');
       }
       if (patch.dailyBudget !== undefined) {
         upsert.run('daily_budget', JSON.stringify(patch.dailyBudget));
+        updatedKeys.push('daily_budget');
       }
       if (patch.dailyStreakTarget !== undefined) {
         if (patch.dailyStreakTarget < 1 || patch.dailyStreakTarget > 500) {
           throw new DomainValidationError('dailyStreakTarget must be 1..500');
         }
         upsert.run('daily_streak_target', JSON.stringify(patch.dailyStreakTarget));
+        updatedKeys.push('daily_streak_target');
       }
       if (patch.activityWeights !== undefined) {
         const merged = { ...this.getSettings().activityWeights, ...patch.activityWeights };
         upsert.run('activity_weights', JSON.stringify(merged));
+        updatedKeys.push('activity_weights');
+      }
+      if (updatedKeys.length > 0) {
+        const mutations: SyncMutation[] = updatedKeys.map((key) => {
+          const row = this.db.prepare('SELECT key, value_json FROM app_settings WHERE key = ?').get(key) as {
+            key: string;
+            value_json: string;
+          };
+          return {
+            kind: 'app_setting',
+            op: 'upsert',
+            id: key,
+            base_op_id: getLocalBaseOpId(this.db, 'app_setting', key),
+            data: { key: row.key, value_json: row.value_json },
+          };
+        });
+        enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, mutations);
       }
       return this.getSettings();
     });
@@ -364,7 +392,17 @@ export class MemoFlowStore {
         )
         .run(id, name, slug, color, desc, prio, retention, sortOrder);
 
-      return this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow;
+      const created = this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow;
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, [
+        {
+          kind: 'track',
+          op: 'upsert',
+          id,
+          base_op_id: null,
+          data: pickAllowedSyncFields('track', created as unknown as Record<string, unknown>),
+        },
+      ]);
+      return created;
     });
   }
 
@@ -401,7 +439,17 @@ export class MemoFlowStore {
           patch.sortOrder ?? existing.sort_order,
           id,
         );
-      return this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow;
+      const updated = this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as unknown as TrackRow;
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, [
+        {
+          kind: 'track',
+          op: 'upsert',
+          id,
+          base_op_id: getLocalBaseOpId(this.db, 'track', id),
+          data: pickAllowedSyncFields('track', updated as unknown as Record<string, unknown>),
+        },
+      ]);
+      return updated;
     });
   }
 
@@ -429,6 +477,22 @@ export class MemoFlowStore {
         );
       }
       this.db.prepare('UPDATE tracks SET deleted_at = ? WHERE id = ?').run(nowMs, id);
+      const deletedRow = this.db.prepare('SELECT * FROM tracks WHERE id = ?').get(id) as Record<string, unknown>;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'track',
+            op: 'delete',
+            id,
+            base_op_id: getLocalBaseOpId(this.db, 'track', id),
+            data: pickAllowedSyncFields('track', deletedRow),
+          },
+        ],
+        nowMs,
+      );
       return { deleted: true, id };
     });
   }
@@ -534,7 +598,17 @@ export class MemoFlowStore {
           input.pageEnd ?? null,
         );
 
-      return this.db.prepare('SELECT * FROM chapters WHERE id = ?').get(id) as unknown as ChapterRow;
+      const created = this.db.prepare('SELECT * FROM chapters WHERE id = ?').get(id) as unknown as ChapterRow;
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, [
+        {
+          kind: 'chapter',
+          op: 'upsert',
+          id,
+          base_op_id: null,
+          data: pickAllowedSyncFields('chapter', created as unknown as Record<string, unknown>),
+        },
+      ]);
+      return created;
     });
   }
 
@@ -578,6 +652,18 @@ export class MemoFlowStore {
           .run(id, input.trackId, title, order++, input.documentId, pStart, pEnd);
         created.push(this.db.prepare('SELECT * FROM chapters WHERE id = ?').get(id) as unknown as ChapterRow);
       }
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        created.map((ch) => ({
+          kind: 'chapter',
+          op: 'upsert',
+          id: ch.id,
+          base_op_id: null,
+          data: pickAllowedSyncFields('chapter', ch as unknown as Record<string, unknown>),
+        })),
+      );
       return created;
     });
   }
@@ -648,6 +734,33 @@ export class MemoFlowStore {
         .prepare(`INSERT OR IGNORE INTO local_reader(document_id, last_page) VALUES (?, 1)`)
         .run(id);
 
+      const rawDoc = this.db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as Record<string, unknown>;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'blob_meta',
+            op: 'append',
+            id: stored.sha256,
+            data: {
+              sha256: stored.sha256,
+              size_bytes: stored.sizeBytes,
+              mime_type: input.mimeType,
+            },
+          },
+          {
+            kind: 'document',
+            op: 'upsert',
+            id,
+            base_op_id: null,
+            data: pickAllowedSyncFields('document', rawDoc),
+          },
+        ],
+        nowMs,
+      );
+
       return this.getDocument(id)!;
     });
   }
@@ -701,6 +814,16 @@ export class MemoFlowStore {
       this.db
         .prepare(`UPDATE documents SET total_pages = ?, outline_json = ?, title = ?, track_id = ? WHERE id = ?`)
         .run(nextPages, nextOutline, nextTitle, nextTrack, docId);
+      const rawDoc = this.db.prepare('SELECT * FROM documents WHERE id = ?').get(docId) as Record<string, unknown>;
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, [
+        {
+          kind: 'document',
+          op: 'upsert',
+          id: docId,
+          base_op_id: getLocalBaseOpId(this.db, 'document', docId),
+          data: pickAllowedSyncFields('document', rawDoc),
+        },
+      ]);
       return this.getDocument(docId)!;
     });
   }
@@ -804,7 +927,27 @@ export class MemoFlowStore {
           .run(JSON.stringify(id));
       }
 
-      return this.db.prepare('SELECT * FROM reading_anchors WHERE id = ?').get(id) as unknown as ReadingAnchorRow;
+      const createdAnchor = this.db
+        .prepare('SELECT * FROM reading_anchors WHERE id = ?')
+        .get(id) as unknown as ReadingAnchorRow;
+      const anchorMutations: SyncMutation[] = [];
+      if (cropSha) {
+        anchorMutations.push({
+          kind: 'blob_meta',
+          op: 'append',
+          id: cropSha,
+          data: { sha256: cropSha, size_bytes: cropSize, mime_type: 'image/png' },
+        });
+      }
+      anchorMutations.push({
+        kind: 'reading_anchor',
+        op: 'upsert',
+        id,
+        base_op_id: null,
+        data: pickAllowedSyncFields('reading_anchor', createdAnchor as unknown as Record<string, unknown>),
+      });
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, anchorMutations, nowMs);
+      return createdAnchor;
     });
   }
 
@@ -1043,19 +1186,24 @@ export class MemoFlowStore {
         );
 
       // Insert prerequisite links for exercise
+      const createdLinks: NodeLinkRow[] = [];
       if (input.type === 'exercise' && prereqIds.length > 0) {
         const insLink = this.db.prepare(
           `INSERT INTO node_links(id, from_node_id, to_node_id, relation, note) VALUES (?, ?, ?, 'prerequisite', '')`,
         );
         for (const tid of prereqIds) {
-          insLink.run(`lnk_${ulid()}`, tid, id);
+          const lid = `lnk_${ulid()}`;
+          insLink.run(lid, tid, id);
+          createdLinks.push(this.db.prepare('SELECT * FROM node_links WHERE id = ?').get(lid) as unknown as NodeLinkRow);
         }
       }
 
       // Record extract activity (+1) if confirmed saved extract/anchor沉淀
+      let createdActivity: Record<string, unknown> | null = null;
       if (input.isExtract) {
         const settings = this.getSettings();
         const studyDayKey = computeStudyDayKey(nowMs, settings.studyTz, settings.cutoffHour);
+        const actId = `act_${ulid()}`;
         this.db
           .prepare(
             `INSERT OR IGNORE INTO activity_events(
@@ -1064,7 +1212,7 @@ export class MemoFlowStore {
              ) VALUES (?, ?, 'extract_or_anchor', ?, ?, ?, ?, ?, ?, ?, 0)`,
           )
           .run(
-            `act_${ulid()}`,
+            actId,
             opId,
             id,
             input.trackId,
@@ -1074,9 +1222,41 @@ export class MemoFlowStore {
             settings.studyTz,
             settings.activityWeights.extract_or_anchor,
           );
+        createdActivity =
+          (this.db.prepare('SELECT * FROM activity_events WHERE id = ?').get(actId) as Record<string, unknown> | undefined) ??
+          null;
       }
 
-      return this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as unknown as NodeRow;
+      const createdNode = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as unknown as NodeRow;
+      const nodeMutations: SyncMutation[] = [
+        {
+          kind: 'node',
+          op: 'upsert',
+          id,
+          base_op_id: null,
+          data: pickAllowedSyncFields('node', createdNode as unknown as Record<string, unknown>),
+        },
+        ...createdLinks.map(
+          (lnk): SyncMutation => ({
+            kind: 'node_link',
+            op: 'upsert',
+            id: lnk.id,
+            base_op_id: null,
+            data: pickAllowedSyncFields('node_link', lnk as unknown as Record<string, unknown>),
+          }),
+        ),
+      ];
+      if (createdActivity) {
+        nodeMutations.push({
+          kind: 'activity_event',
+          op: 'append',
+          id: String(createdActivity.id),
+          data: createdActivity,
+        });
+      }
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, nodeMutations, nowMs);
+
+      return createdNode;
     });
   }
 
@@ -1233,7 +1413,23 @@ export class MemoFlowStore {
           id,
         );
 
-      return this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as unknown as NodeRow;
+      const updatedNode = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as unknown as NodeRow;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node',
+            op: 'upsert',
+            id,
+            base_op_id: getLocalBaseOpId(this.db, 'node', id),
+            data: pickAllowedSyncFields('node', updatedNode as unknown as Record<string, unknown>),
+          },
+        ],
+        nowMs,
+      );
+      return updatedNode;
     });
   }
 
@@ -1257,7 +1453,53 @@ export class MemoFlowStore {
           this.reevaluateLockedExerciseInTx(d.to_node_id, nowMs);
         }
       }
+      const deletedNode = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as Record<string, unknown>;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node',
+            op: 'delete',
+            id,
+            base_op_id: getLocalBaseOpId(this.db, 'node', id),
+            data: pickAllowedSyncFields('node', deletedNode),
+          },
+        ],
+        nowMs,
+      );
       return { deleted: true, id };
+    });
+  }
+
+  public restoreNode(opId: string, id: string, nowMs: number = Date.now()): CommandOutcome<NodeRow> {
+    return runIdempotentCommand(this.db, opId, 'node.restore', { id }, () => {
+      const existing = this.db
+        .prepare('SELECT * FROM nodes WHERE id = ?')
+        .get(id) as unknown as NodeRow | undefined;
+      if (!existing) throw new DomainNotFoundError(`Node '${id}' not found`);
+      if (existing.deleted_at === null) {
+        return existing;
+      }
+      this.db.prepare('UPDATE nodes SET deleted_at = NULL WHERE id = ?').run(id);
+      const restored = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id) as unknown as NodeRow;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node',
+            op: 'restore',
+            id,
+            base_op_id: getLocalBaseOpId(this.db, 'node', id),
+            data: pickAllowedSyncFields('node', restored as unknown as Record<string, unknown>),
+          },
+        ],
+        nowMs,
+      );
+      return restored;
     });
   }
 
@@ -1296,6 +1538,21 @@ export class MemoFlowStore {
         input.relation === 'prerequisite' ? this.reevaluateLockedExerciseInTx(input.toNodeId, nowMs) : false;
 
       const link = this.db.prepare('SELECT * FROM node_links WHERE id = ?').get(id) as unknown as NodeLinkRow;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node_link',
+            op: 'upsert',
+            id: link.id,
+            base_op_id: null,
+            data: pickAllowedSyncFields('node_link', link as unknown as Record<string, unknown>),
+          },
+        ],
+        nowMs,
+      );
       return { link, unlockedExercise };
     });
   }
@@ -1318,7 +1575,23 @@ export class MemoFlowStore {
           .prepare(`UPDATE nodes SET status = 'active', fsrs_json = ?, due_at = COALESCE(due_at, ?) WHERE id = ?`)
           .run(fsrsJson, nowMs, exerciseId);
       }
-      return this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(exerciseId) as unknown as NodeRow;
+      const updatedEx = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(exerciseId) as unknown as NodeRow;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node',
+            op: 'upsert',
+            id: exerciseId,
+            base_op_id: getLocalBaseOpId(this.db, 'node', exerciseId),
+            data: pickAllowedSyncFields('node', updatedEx as unknown as Record<string, unknown>),
+          },
+        ],
+        nowMs,
+      );
+      return updatedEx;
     });
   }
 
@@ -1505,6 +1778,7 @@ export class MemoFlowStore {
       const reviewLogId = `rev_${ulid()}`;
       const unlockedExerciseIds: string[] = [];
       let activityScoreEarned = 0;
+      const syncMutations: SyncMutation[] = [];
 
       if (input.action === 'fsrs_rate') {
         if (node.type !== 'item' && node.type !== 'exercise') {
@@ -1518,6 +1792,16 @@ export class MemoFlowStore {
         }
 
         const cfg = this.getOrCreateFsrsConfigForNode(node.type, node.track_id);
+        syncMutations.push({
+          kind: 'algorithm_config',
+          op: 'append',
+          id: cfg.id,
+          data: {
+            id: cfg.id,
+            library_version: cfg.library_version,
+            params_json: JSON.stringify(cfg.params),
+          },
+        });
         const currentCard = node.fsrs_json
           ? (JSON.parse(node.fsrs_json) as FsrsCardSnapshot)
           : createInitialFsrsCard(node.created_at);
@@ -1544,6 +1828,16 @@ export class MemoFlowStore {
             cfg.id,
             JSON.stringify({ effortMode: input.effortMode ?? 'solo', wasRelearning }),
           );
+
+        const revRow = this.db
+          .prepare('SELECT * FROM review_logs WHERE id = ?')
+          .get(reviewLogId) as Record<string, unknown>;
+        syncMutations.push({
+          kind: 'review_log',
+          op: 'append',
+          id: reviewLogId,
+          data: revRow,
+        });
 
         this.db
           .prepare(
@@ -1577,6 +1871,7 @@ export class MemoFlowStore {
 
         if (eventType) {
           activityScoreEarned = settings.activityWeights[eventType];
+          const actId = `act_${ulid()}`;
           this.db
             .prepare(
               `INSERT OR IGNORE INTO activity_events(
@@ -1585,7 +1880,7 @@ export class MemoFlowStore {
                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
-              `act_${ulid()}`,
+              actId,
               opId,
               eventType,
               node.id,
@@ -1597,6 +1892,17 @@ export class MemoFlowStore {
               activityScoreEarned,
               Math.round(elapsedMs / 1000),
             );
+          const actRow = this.db
+            .prepare('SELECT * FROM activity_events WHERE id = ?')
+            .get(actId) as Record<string, unknown> | undefined;
+          if (actRow) {
+            syncMutations.push({
+              kind: 'activity_event',
+              op: 'append',
+              id: actId,
+              data: actRow,
+            });
+          }
         }
       } else {
         // Topic reading action
@@ -1630,6 +1936,16 @@ export class MemoFlowStore {
           )
           .run(reviewLogId, node.id, this.deviceId, nowMs, studyDayKey, settings.studyTz, input.action, elapsedMs);
 
+        const revRow = this.db
+          .prepare('SELECT * FROM review_logs WHERE id = ?')
+          .get(reviewLogId) as Record<string, unknown>;
+        syncMutations.push({
+          kind: 'review_log',
+          op: 'append',
+          id: reviewLogId,
+          data: revRow,
+        });
+
         this.db
           .prepare(
             `UPDATE nodes
@@ -1640,6 +1956,7 @@ export class MemoFlowStore {
 
         if (topicRes.earnsAdvanceScore) {
           activityScoreEarned = settings.activityWeights.advance_topic;
+          const actId = `act_${ulid()}`;
           this.db
             .prepare(
               `INSERT OR IGNORE INTO activity_events(
@@ -1648,7 +1965,7 @@ export class MemoFlowStore {
                ) VALUES (?, ?, 'advance_topic', ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
-              `act_${ulid()}`,
+              actId,
               opId,
               node.id,
               node.track_id,
@@ -1659,6 +1976,17 @@ export class MemoFlowStore {
               activityScoreEarned,
               Math.round(elapsedMs / 1000),
             );
+          const actRow = this.db
+            .prepare('SELECT * FROM activity_events WHERE id = ?')
+            .get(actId) as Record<string, unknown> | undefined;
+          if (actRow) {
+            syncMutations.push({
+              kind: 'activity_event',
+              op: 'append',
+              id: actId,
+              data: actRow,
+            });
+          }
         }
 
         if (topicRes.shouldCheckDownstreamUnlock) {
@@ -1674,6 +2002,9 @@ export class MemoFlowStore {
           }
         }
       }
+
+      // Append-only sync envelope: never carries CAS node content mutation so text conflicts never block reviews
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, syncMutations, nowMs);
 
       const updatedNode = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(node.id) as unknown as NodeRow;
       return {
@@ -1707,6 +2038,7 @@ export class MemoFlowStore {
 
       const boostExpiresAt = nowMs + 7 * 86_400_000;
       const boostedTopicIds: string[] = [];
+      const backtrackMutations: SyncMutation[] = [];
 
       for (const tid of Array.from(new Set(input.topicIds))) {
         const topic = this.db
@@ -1723,6 +2055,21 @@ export class MemoFlowStore {
           )
           .run(nowMs, boostExpiresAt, tid);
 
+        const updatedTopic = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(tid) as Record<string, unknown>;
+        backtrackMutations.push({
+          kind: 'node',
+          op: 'upsert',
+          id: tid,
+          base_op_id: getLocalBaseOpId(this.db, 'node', tid),
+          data: pickAllowedSyncFields('node', updatedTopic),
+        });
+
+        const existingLink = this.db
+          .prepare(
+            `SELECT id FROM node_links WHERE from_node_id = ? AND to_node_id = ? AND relation = 'wrong_cause' AND deleted_at IS NULL`,
+          )
+          .get(ex.id, tid) as { id: string } | undefined;
+
         this.db
           .prepare(
             `INSERT INTO node_links(id, from_node_id, to_node_id, relation, note)
@@ -1731,6 +2078,19 @@ export class MemoFlowStore {
              DO UPDATE SET note = excluded.note`,
           )
           .run(`lnk_${ulid()}`, ex.id, tid, input.wrongCauseNote ?? '');
+
+        const savedLink = this.db
+          .prepare(
+            `SELECT * FROM node_links WHERE from_node_id = ? AND to_node_id = ? AND relation = 'wrong_cause' AND deleted_at IS NULL`,
+          )
+          .get(ex.id, tid) as Record<string, unknown>;
+        backtrackMutations.push({
+          kind: 'node_link',
+          op: 'upsert',
+          id: String(savedLink.id),
+          base_op_id: existingLink ? getLocalBaseOpId(this.db, 'node_link', existingLink.id) : null,
+          data: pickAllowedSyncFields('node_link', savedLink),
+        });
 
         boostedTopicIds.push(tid);
       }
@@ -1757,7 +2117,17 @@ export class MemoFlowStore {
             input.wrongCauseNote ? `错题反溯: ${input.wrongCauseNote}` : '错题反溯草稿卡',
             nowMs,
           );
+        const draftRow = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(draftNodeId) as Record<string, unknown>;
+        backtrackMutations.push({
+          kind: 'node',
+          op: 'upsert',
+          id: draftNodeId,
+          base_op_id: null,
+          data: pickAllowedSyncFields('node', draftRow),
+        });
       }
+
+      enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, backtrackMutations, nowMs);
 
       return { boostedTopicIds, draftNodeId };
     });
@@ -1801,7 +2171,23 @@ export class MemoFlowStore {
           initialFsrs,
           nodeId,
         );
-      return this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(nodeId) as unknown as NodeRow;
+      const approved = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(nodeId) as unknown as NodeRow;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node',
+            op: 'upsert',
+            id: nodeId,
+            base_op_id: getLocalBaseOpId(this.db, 'node', nodeId),
+            data: pickAllowedSyncFields('node', approved as unknown as Record<string, unknown>),
+          },
+        ],
+        nowMs,
+      );
+      return approved;
     });
   }
 
@@ -1812,6 +2198,22 @@ export class MemoFlowStore {
         .get(nodeId);
       if (!draft) throw new DomainNotFoundError(`Draft item '${nodeId}' not found`);
       this.db.prepare(`UPDATE nodes SET deleted_at = ? WHERE id = ?`).run(nowMs, nodeId);
+      const discardedRow = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(nodeId) as Record<string, unknown>;
+      enqueueOutboxEnvelopeInTx(
+        this.db,
+        this.deviceId,
+        opId,
+        [
+          {
+            kind: 'node',
+            op: 'delete',
+            id: nodeId,
+            base_op_id: getLocalBaseOpId(this.db, 'node', nodeId),
+            data: pickAllowedSyncFields('node', discardedRow),
+          },
+        ],
+        nowMs,
+      );
       return { discarded: true, id: nodeId };
     });
   }
@@ -1932,6 +2334,20 @@ export class MemoFlowStore {
         )
         .run(`postpone_batch::${batchId}`, JSON.stringify(record));
 
+      if (appliedMoves.length > 0) {
+        const mutations: SyncMutation[] = appliedMoves.map((mv) => {
+          const row = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(mv.nodeId) as Record<string, unknown>;
+          return {
+            kind: 'node',
+            op: 'upsert',
+            id: mv.nodeId,
+            base_op_id: getLocalBaseOpId(this.db, 'node', mv.nodeId),
+            data: pickAllowedSyncFields('node', row),
+          };
+        });
+        enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, mutations, nowMs);
+      }
+
       return { batchId, appliedCount: appliedMoves.length, skippedNodeIds };
     });
   }
@@ -1950,6 +2366,7 @@ export class MemoFlowStore {
       let restoredCount = 0;
       const skippedNodeIds: string[] = [];
 
+      const restoredIds: string[] = [];
       for (const mv of batch.moves) {
         const curNode = this.db
           .prepare('SELECT postpone_until, deleted_at FROM nodes WHERE id = ?')
@@ -1968,6 +2385,21 @@ export class MemoFlowStore {
 
         this.db.prepare('UPDATE nodes SET postpone_until = ? WHERE id = ?').run(mv.oldPostponeUntil, mv.nodeId);
         restoredCount += 1;
+        restoredIds.push(mv.nodeId);
+      }
+
+      if (restoredIds.length > 0) {
+        const mutations: SyncMutation[] = restoredIds.map((nid) => {
+          const row = this.db.prepare('SELECT * FROM nodes WHERE id = ?').get(nid) as Record<string, unknown>;
+          return {
+            kind: 'node',
+            op: 'upsert',
+            id: nid,
+            base_op_id: getLocalBaseOpId(this.db, 'node', nid),
+            data: pickAllowedSyncFields('node', row),
+          };
+        });
+        enqueueOutboxEnvelopeInTx(this.db, this.deviceId, opId, mutations);
       }
 
       return { batchId, restoredCount, skippedNodeIds };
@@ -1987,6 +2419,7 @@ export class MemoFlowStore {
       const studyDayKey = computeStudyDayKey(nowMs, settings.studyTz, settings.cutoffHour);
       const durationSec = Math.max(60, Math.min(input.durationSec ?? 900, 3600));
       const score = settings.activityWeights.focus_chunk;
+      const actId = `act_${ulid()}`;
       const res = this.db
         .prepare(
           `INSERT OR IGNORE INTO activity_events(
@@ -1995,7 +2428,7 @@ export class MemoFlowStore {
            ) VALUES (?, ?, 'focus_chunk', NULL, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
-          `act_${ulid()}`,
+          actId,
           dedupSourceId,
           input.trackId ?? null,
           this.deviceId,
@@ -2005,6 +2438,16 @@ export class MemoFlowStore {
           score,
           durationSec,
         );
+      if (Number(res.changes) > 0) {
+        const actRow = this.db.prepare('SELECT * FROM activity_events WHERE id = ?').get(actId) as Record<string, unknown>;
+        enqueueOutboxEnvelopeInTx(
+          this.db,
+          this.deviceId,
+          opId,
+          [{ kind: 'activity_event', op: 'append', id: actId, data: actRow }],
+          nowMs,
+        );
+      }
       return { recorded: Number(res.changes) > 0, score: Number(res.changes) > 0 ? score : 0 };
     });
   }

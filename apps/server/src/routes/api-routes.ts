@@ -13,6 +13,7 @@ import {
   type MemoFlowStore,
 } from '@memoflow/db';
 import type { LeaseManager } from '../leases.js';
+import type { LocalSyncWorker } from '../sync-client.js';
 
 function getOpId(request: FastifyRequest, bodyOpId?: string): string {
   if (bodyOpId && bodyOpId.trim().length > 0) return bodyOpId.trim();
@@ -121,6 +122,7 @@ export function registerDomainRoutes(
   server: FastifyInstance,
   store: MemoFlowStore,
   leases: LeaseManager,
+  syncWorker?: LocalSyncWorker,
 ): void {
   const runWrite = async <T>(reply: FastifyReply, fn: () => T) => {
     leases.beginWrite();
@@ -303,8 +305,13 @@ export function registerDomainRoutes(
     const doc = store.getDocument(id);
     if (!doc) return reply.code(404).send({ error: 'NOT_FOUND' });
     if (!store.blobStore.has(doc.blob_sha256)) {
-      return reply.code(404).send({ error: 'BLOB_MISSING_LOCAL', message: 'Document blob not cached locally' });
+      return reply
+        .code(404)
+        .send({ error: 'BLOB_MISSING_LOCAL', sha256: doc.blob_sha256, message: 'Document blob not cached locally' });
     }
+    store.handle.db
+      .prepare(`UPDATE local_blob_cache SET last_accessed_at = ? WHERE sha256 = ?`)
+      .run(Date.now(), doc.blob_sha256);
     const data = readFileSync(store.blobStore.getAbsolutePath(doc.blob_sha256));
     reply.header('Content-Type', doc.mime_type ?? 'application/octet-stream');
     reply.header('ETag', `"${doc.blob_sha256}"`);
@@ -426,6 +433,12 @@ export function registerDomainRoutes(
     const { id } = request.params as { id: string };
     const opId = getOpId(request);
     return runWrite(reply, () => store.deleteNode(opId, id));
+  });
+
+  server.post('/api/nodes/:id/restore', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const opId = getOpId(request, (request.body as { opId?: string } | undefined)?.opId);
+    return runWrite(reply, () => store.restoreNode(opId, id));
   });
 
   server.post('/api/nodes/:id/unlock', async (request, reply) => {
@@ -597,4 +610,112 @@ export function registerDomainRoutes(
   });
 
   server.get('/api/export/bundle', async () => store.exportReadableBundle());
+
+  // ---------- Phase 3 Local Sync Control & Safe Blob Cache Management ----------
+  if (syncWorker) {
+    server.get('/api/sync/status', async () => syncWorker.getStatus());
+
+    server.put('/api/sync/config', async (request, reply) => {
+      const schema = z.object({
+        remoteUrl: z.string().optional(),
+        token: z.string().optional(),
+        enabled: z.boolean().optional(),
+        resetVaultBinding: z.boolean().optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(422).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      return runWrite(reply, () => syncWorker.updateConfig(parsed.data));
+    });
+
+    server.post('/api/sync/run', async (request, reply) => {
+      const schema = z
+        .object({
+          pullLimit: z.number().int().min(1).max(200).optional(),
+          skipBlobUpload: z.boolean().optional(),
+          skipBlobDownload: z.boolean().optional(),
+          allowMergeExistingVault: z.boolean().optional(),
+        })
+        .optional();
+      const parsed = schema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(422).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      leases.beginWrite();
+      try {
+        return await syncWorker.runSync(parsed.data ?? {});
+      } catch (err) {
+        return handleDomainError(err, reply);
+      } finally {
+        leases.endWrite();
+      }
+    });
+
+    server.post('/api/sync/recover-epoch', async (request, reply) => {
+      const schema = z.object({ backupDestDir: z.string().optional() }).optional();
+      const parsed = schema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(422).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      leases.beginWrite();
+      try {
+        return await syncWorker.recoverFromEpochChange(parsed.data?.backupDestDir);
+      } catch (err) {
+        return handleDomainError(err, reply);
+      } finally {
+        leases.endWrite();
+      }
+    });
+
+    server.get('/api/sync/conflicts', async () => ({
+      conflicts: syncWorker.listConflicts(),
+    }));
+
+    server.post('/api/sync/conflicts/:id/resolve', async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const schema = z.object({
+        choice: z.enum(['keep_remote', 'keep_mine', 'merged']),
+        mergedData: z.record(z.string(), z.unknown()).optional(),
+      });
+      const parsed = schema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(422).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      return runWrite(reply, () =>
+        syncWorker.resolveConflict(id, parsed.data.choice, parsed.data.mergedData),
+      );
+    });
+
+    server.post('/api/blobs/:sha256/download', async (request, reply) => {
+      const { sha256 } = request.params as { sha256: string };
+      try {
+        assertValidSha256(sha256);
+      } catch {
+        return reply.code(422).send({ error: 'INVALID_SHA256' });
+      }
+      const res = await syncWorker.downloadBlobFromRemote(sha256);
+      if (!res.ok) {
+        const status = res.reason === 'REMOTE_BLOB_NOT_UPLOADED_YET' ? 404 : 502;
+        return reply.code(status).send({ error: res.reason });
+      }
+      return res;
+    });
+
+    server.post('/api/cache/prune-blobs', async (request, reply) => {
+      const schema = z
+        .object({
+          maxCacheBytes: z.number().int().min(0).optional(),
+          pruneAllVerified: z.boolean().optional(),
+          pinnedSha256s: z.array(z.string()).optional(),
+          openDocumentId: z.string().nullable().optional(),
+        })
+        .optional();
+      const parsed = schema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(422).send({ error: 'VALIDATION_ERROR', issues: parsed.error.issues });
+      }
+      return runWrite(reply, () => syncWorker.pruneLocalBlobCache(parsed.data ?? {}));
+    });
+  }
 }

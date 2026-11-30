@@ -1,0 +1,17 @@
+[Unit]
+Description=MemoFlow Consistent Daily Snapshot Backup (VACUUM INTO + SHA-256 Verified Blobs)
+After=memoflow-sync.service
+
+[Service]
+Type=oneshot
+User=memoflow
+Group=memoflow
+Environment=MEMOFLOW_DATA_DIR=/var/lib/memoflow
+# Creates a timestamped consistent snapshot and prunes snapshots beyond the latest 14 successful backups
+ExecStart=/bin/sh -eu -c 'STAMP=$(date -u +%%Y%%m%%dT%%H%%M%%SZ); DEST="/var/backups/memoflow/$STAMP"; /usr/bin/node /opt/memoflow-sync/engine.mjs --mode=backup --data-dir="$MEMOFLOW_DATA_DIR" --dest="$DEST"; ls -1dt /var/backups/memoflow/20* 2>/dev/null | tail -n +15 | xargs -r rm -rf'
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/memoflow
+ReadOnlyPaths=/var/lib/memoflow
+UMask=0077

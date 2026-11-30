@@ -17,6 +17,7 @@ import {
   type MemoFlowDatabase,
 } from '@memoflow/db';
 import { registerDomainRoutes } from './routes/api-routes.js';
+import { LocalSyncWorker } from './sync-client.js';
 import {
   acquireEngineLock,
   computeDataDirHash,
@@ -46,6 +47,8 @@ export interface RunningLocalEngine {
   server: FastifyInstance;
   dbHandle: MemoFlowDatabase;
   blobStore: BlobStore;
+  store: MemoFlowStore;
+  syncWorker: LocalSyncWorker;
   close: () => Promise<void>;
 }
 
@@ -143,6 +146,7 @@ export async function startLocalEngine(options: StartLocalEngineOptions = {}): P
 
     const activeDb = dbHandle;
     const store = new MemoFlowStore(activeDb, blobStore);
+    const syncWorker = new LocalSyncWorker(store, dataDir);
 
     server.get('/api/status', async () => {
       const ver = activeDb.db.prepare('SELECT sqlite_version() AS v').get() as { v: string };
@@ -203,7 +207,7 @@ export async function startLocalEngine(options: StartLocalEngineOptions = {}): P
       return { released, activeLeases: leases.countActive() };
     });
 
-    registerDomainRoutes(server, store, leases);
+    registerDomainRoutes(server, store, leases, syncWorker);
 
     // Bind exclusively to loopback ephemeral port
     await server.listen({ host: '127.0.0.1', port: 0 });
@@ -258,6 +262,8 @@ export async function startLocalEngine(options: StartLocalEngineOptions = {}): P
       server,
       dbHandle: activeDb,
       blobStore,
+      store,
+      syncWorker,
       close: shutdown,
     };
   } catch (err) {

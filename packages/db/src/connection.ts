@@ -4,7 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classifySearchQuery } from '@memoflow/core';
 
-export const LATEST_SCHEMA_VERSION = 2;
+export const LATEST_SCHEMA_VERSION = 3;
 
 export type SearchBackend = 'fts5_trigram' | 'scan';
 
@@ -156,6 +156,22 @@ export function openMemoFlowDatabase(options: OpenDatabaseOptions): MemoFlowData
     }
     if (searchBackend === 'fts5_trigram' && !trigramSupported) {
       searchBackend = 'scan';
+    }
+  }
+
+  // Migration 3: Sync outbox, change_log, entity_heads, conflict_backups, sync_tokens, remote blob epoch tags
+  if (schemaVersion < 3) {
+    const sql3 = loadMigrationSql(migrationsDir, '003_sync.sql');
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(sql3);
+      db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)').run(3, Date.now());
+      db.exec('COMMIT;');
+      schemaVersion = 3;
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      db.close();
+      throw err;
     }
   }
 

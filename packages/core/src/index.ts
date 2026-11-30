@@ -7,3 +7,4 @@ export * from './workflow/unlock.js';
 export * from './scheduler/queue.js';
 export * from './scheduler/postpone.js';
 export * from './heatmap/heatmap.js';
+export * from './sync/protocol.js';

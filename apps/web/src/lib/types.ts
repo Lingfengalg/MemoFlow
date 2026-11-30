@@ -9,7 +9,11 @@ import type {
   NodeType,
   PostponePlanPreview,
   QueueMode,
+  SyncConflictBackupRecord,
+  SyncStatusSnapshot,
 } from '@memoflow/core';
+
+export type { SyncConflictBackupRecord, SyncStatusSnapshot };
 
 export interface EngineStatus {
   instanceId: string;

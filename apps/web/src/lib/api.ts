@@ -10,6 +10,8 @@ import type {
   QueueMode,
   ReadingAnchorItem,
   SearchHit,
+  SyncConflictBackupRecord,
+  SyncStatusSnapshot,
   TodayQueuePayload,
   TrackItem,
 } from './types';
@@ -261,4 +263,63 @@ export const memoApi = {
       'pick_and_restore_backup',
     ),
   exportBundle: () => apiCall<unknown>('GET', '/api/export/bundle'),
+
+  getSyncStatus: () => apiCall<SyncStatusSnapshot>('GET', '/api/sync/status'),
+  updateSyncConfig: (input: {
+    remoteUrl?: string;
+    token?: string;
+    enabled?: boolean;
+    resetVaultBinding?: boolean;
+  }) => apiCall<SyncStatusSnapshot>('PUT', '/api/sync/config', input),
+  runSync: (options?: { allowMergeExistingVault?: boolean }) =>
+    apiCall<{
+      ok: boolean;
+      pushedApplied: number;
+      pushedConflicts: number;
+      pulledEntries: number;
+      uploadedBlobs: number;
+      downloadedBlobs: number;
+      blobErrors: Array<{ sha256: string; reason: string }>;
+      errorCode: string | null;
+      error: string | null;
+      status: SyncStatusSnapshot;
+    }>('POST', '/api/sync/run', options ?? {}),
+  recoverSyncEpoch: () =>
+    apiCall<{
+      ok: true;
+      localBackupDir: string;
+      previousEpoch: number | null;
+      newEpoch: number;
+      rescuedAppendEvents: number;
+      rescuedNewEntities: number;
+      recordedConflicts: number;
+      status: SyncStatusSnapshot;
+    }>('POST', '/api/sync/recover-epoch', {}),
+  listSyncConflicts: () => apiCall<{ conflicts: SyncConflictBackupRecord[] }>('GET', '/api/sync/conflicts'),
+  resolveSyncConflict: (
+    conflictId: string,
+    choice: 'keep_remote' | 'keep_mine' | 'merged',
+    mergedData?: Record<string, unknown>,
+  ) =>
+    apiCall<{ conflictId: string; resolved: true; newOpId: string | null }>(
+      'POST',
+      `/api/sync/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+      { choice, mergedData },
+    ),
+  downloadBlob: (sha256: string) =>
+    apiCall<{ ok: true; sizeBytes: number; resumedFromBytes: number }>(
+      'POST',
+      `/api/blobs/${encodeURIComponent(sha256)}/download`,
+      {},
+    ),
+  pruneBlobCache: (options?: { maxCacheBytes?: number; pruneAllVerified?: boolean }) =>
+    apiCall<{
+      prunedCount: number;
+      freedBytes: number;
+      skippedUnverifiedCount: number;
+      skippedProtectedCount: number;
+      remainingCachedBytes: number;
+    }>('POST', '/api/cache/prune-blobs', options ?? {}),
+  restoreNode: (opId: string, id: string) =>
+    apiCall<{ result: NodeItem }>('POST', `/api/nodes/${encodeURIComponent(id)}/restore`, { opId }),
 };

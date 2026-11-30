@@ -190,6 +190,6 @@ try {
   console.log('\nALL PHASE 0 PACKAGED & CLEAN-PATH PROBES PASSED!');
 } finally {
   // Wait briefly for idle engine shutdown before deleting sandbox
-  await new Promise((r) => setTimeout(r, 1200));
-  rmSync(sandboxRoot, { recursive: true, force: true });
+  await new Promise((r) => setTimeout(r, 1800));
+  rmSync(sandboxRoot, { recursive: true, force: true, maxRetries: 15, retryDelay: 250 });
 }

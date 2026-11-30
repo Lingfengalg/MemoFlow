@@ -1,0 +1,11 @@
+# Example Caddy reverse proxy providing automatic Let's Encrypt HTTPS TLS
+# Replace sync.example.com with your domain; request body cap matches MemoFlow 300 MiB blob ceiling.
+
+sync.example.com {
+    request_body {
+        max_size 310MB
+    }
+    reverse_proxy 127.0.0.1:8787 {
+        flush_interval -1
+    }
+}

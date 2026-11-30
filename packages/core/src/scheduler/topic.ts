@@ -110,3 +110,80 @@ export function applyTopicAction(
     earnsAdvanceScore: topic.status !== 'digested',
   };
 }
+
+export interface TopicReviewReplayEvent {
+  id: string;
+  device_id: string;
+  reviewed_at: number;
+  study_tz: string;
+  action: TopicReviewAction;
+}
+
+export interface TopicReplayResult {
+  status: TopicStatus;
+  interval_days: number;
+  due_at: number | null;
+  reps: number;
+}
+
+/**
+ * Deterministically replays Topic progressive-reading review logs in canonical `(reviewed_at, device_id, id)` order.
+ */
+export function replayTopicReviews(
+  base: {
+    created_at: number;
+    priority: number;
+    priority_boost: number;
+    boost_expires_at: number | null;
+    a_factor: number;
+    suspended: boolean;
+    cutoffHour?: number;
+  },
+  events: ReadonlyArray<TopicReviewReplayEvent>,
+): TopicReplayResult {
+  const byId = new Map<string, TopicReviewReplayEvent>();
+  for (const ev of events) {
+    if (!byId.has(ev.id)) {
+      byId.set(ev.id, ev);
+    }
+  }
+  const ordered = Array.from(byId.values()).sort((a, b) => {
+    if (a.reviewed_at !== b.reviewed_at) return a.reviewed_at - b.reviewed_at;
+    if (a.device_id !== b.device_id) return a.device_id < b.device_id ? -1 : 1;
+    if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+    return 0;
+  });
+
+  let status: TopicStatus = 'active';
+  let intervalDays = 1;
+  let dueAt: number | null = base.created_at;
+  let reps = 0;
+
+  for (const ev of ordered) {
+    const res = applyTopicAction(
+      {
+        status,
+        priority: base.priority,
+        priority_boost: base.priority_boost,
+        boost_expires_at: base.boost_expires_at,
+        a_factor: base.a_factor,
+        interval_days: intervalDays,
+      },
+      ev.action,
+      ev.reviewed_at,
+      ev.study_tz,
+      base.cutoffHour ?? 4,
+    );
+    status = res.status;
+    intervalDays = res.interval_days;
+    dueAt = res.due_at;
+    reps += 1;
+  }
+
+  return {
+    status: base.suspended ? 'suspended' : status,
+    interval_days: intervalDays,
+    due_at: dueAt,
+    reps,
+  };
+}

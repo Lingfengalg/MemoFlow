@@ -1,0 +1,26 @@
+[Unit]
+Description=MemoFlow Personal VPS Sync Server (Loopback Behind TLS Proxy)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=memoflow
+Group=memoflow
+WorkingDirectory=/opt/memoflow-sync
+Environment=NODE_ENV=production
+Environment=MEMOFLOW_DATA_DIR=/var/lib/memoflow
+Environment=MEMOFLOW_SYNC_HOST=127.0.0.1
+Environment=MEMOFLOW_SYNC_PORT=8787
+ExecStart=/usr/bin/node /opt/memoflow-sync/engine.mjs --mode=sync
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/memoflow
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

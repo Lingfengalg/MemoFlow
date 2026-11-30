@@ -76,6 +76,9 @@ export function PdfDualReader({
   const isPdf = doc.file_ext === 'pdf';
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [missingBlobLocal, setMissingBlobLocal] = useState(false);
+  const [downloadingBlob, setDownloadingBlob] = useState(false);
+  const [reloadSeq, setReloadSeq] = useState(0);
   const [showInspector, setShowInspector] = useState(true);
 
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
@@ -145,6 +148,7 @@ export function PdfDualReader({
     let cancelled = false;
     setLoading(true);
     setLoadError(null);
+    setMissingBlobLocal(false);
     pdfDocRef.current = null;
 
     void (async () => {
@@ -218,7 +222,12 @@ export function PdfDualReader({
         setLoading(false);
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : String(err));
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('BLOB_MISSING_LOCAL') || msg.includes('404')) {
+            setMissingBlobLocal(true);
+          } else {
+            setLoadError(msg);
+          }
           setLoading(false);
         }
       }
@@ -231,7 +240,7 @@ export function PdfDualReader({
         pdfDocRef.current = null;
       }
     };
-  }, [doc.id, isPdf]);
+  }, [doc.id, isPdf, reloadSeq]);
 
   useEffect(() => {
     if (!isPdf || loading || !pdfDocRef.current || !canvasRef.current) return;
@@ -734,6 +743,41 @@ export function PdfDualReader({
         <div className="flex-1 overflow-auto p-6 sm:p-8 flex flex-col items-center">
           {loading ? (
             <p className="type-sm text-[var(--ink-secondary)] mt-20">正在离线载入文档...</p>
+          ) : missingBlobLocal ? (
+            <div className="max-w-md mt-16 p-6 rounded-xl bg-[var(--bg-surface)] border border-[var(--line-hairline)] space-y-4 text-left">
+              <h2 className="type-heading text-[var(--ink-primary)]">附件待上传或尚未下载到本机</h2>
+              <p className="type-body text-[var(--ink-secondary)]">
+                该文档的目录与摘录元数据已同步，但原始文件暂未缓存在本机。你可以继续复习已同步的知识节点，或从自部署同步服务器拉取完整原文件（自动校验 SHA-256）。
+              </p>
+              <p className="type-sm font-code text-[var(--ink-tertiary)] break-all">
+                SHA-256: {doc.blob_sha256.slice(0, 16)}...
+              </p>
+              <button
+                type="button"
+                disabled={downloadingBlob}
+                onClick={async () => {
+                  setDownloadingBlob(true);
+                  try {
+                    await memoApi.downloadBlob(doc.blob_sha256);
+                    onToast('原文件已下载并通过 SHA-256 完整性校验');
+                    setReloadSeq((s) => s + 1);
+                    onDataChanged();
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    onToast(
+                      msg.includes('REMOTE_BLOB_NOT_UPLOADED_YET')
+                        ? '远端尚未收到来源设备上传的原文件，请等待来源设备完成同步'
+                        : `下载失败：${msg}`,
+                    );
+                  } finally {
+                    setDownloadingBlob(false);
+                  }
+                }}
+                className="mf-btn px-4 py-2 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white type-sm font-medium disabled:bg-[var(--bg-subtle)] disabled:text-[var(--ink-tertiary)] cursor-pointer"
+              >
+                {downloadingBlob ? '校验下载中...' : '立即拉取原文件'}
+              </button>
+            </div>
           ) : loadError ? (
             <p className="type-sm text-[var(--danger-ink)] mt-10 max-w-md text-center">{loadError}</p>
           ) : isPdf ? (

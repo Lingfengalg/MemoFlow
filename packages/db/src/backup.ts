@@ -36,6 +36,14 @@ export interface BackupManifest {
   dbFile: 'memoflow.db';
   dbSha256: string;
   dbSizeBytes: number;
+  syncMeta?: {
+    vaultId: string | null;
+    vaultEpoch: number | null;
+    pullCursor: number;
+    serverHeadSeq: number;
+    pendingOutboxCount: number;
+    unresolvedConflictsCount: number;
+  };
   counts: {
     tracks: number;
     chapters: number;
@@ -97,12 +105,48 @@ export function createConsistentBackup(
   const blobsManifest: BackupBlobEntry[] = [];
   const missingBlobs: string[] = [];
   let counts: BackupManifest['counts'];
+  let syncMeta: BackupManifest['syncMeta'] = undefined;
 
   try {
     const countOf = (table: string): number => {
       const row = snapshotDb.prepare(`SELECT count(*) AS c FROM ${table}`).get() as { c: number };
       return Number(row.c);
     };
+    const readLocalState = <T>(key: string): T | null => {
+      const row = snapshotDb
+        .prepare(`SELECT value_json FROM local_state WHERE key = ?`)
+        .get(key) as { value_json: string } | undefined;
+      return row ? (JSON.parse(row.value_json) as T) : null;
+    };
+
+    const hasSyncTables = Boolean(
+      snapshotDb
+        .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'change_log'`)
+        .get(),
+    );
+    if (hasSyncTables) {
+      const headRow = snapshotDb
+        .prepare(`SELECT COALESCE(MAX(server_seq), 0) AS m FROM change_log`)
+        .get() as { m: number };
+      const pendingOutbox = (
+        snapshotDb
+          .prepare(`SELECT count(*) AS c FROM sync_outbox WHERE status IN ('pending', 'blocked_conflict')`)
+          .get() as { c: number }
+      ).c;
+      const unresolvedConflicts = (
+        snapshotDb
+          .prepare(`SELECT count(*) AS c FROM conflict_backups WHERE resolved = 0`)
+          .get() as { c: number }
+      ).c;
+      syncMeta = {
+        vaultId: readLocalState<string>('vault_id'),
+        vaultEpoch: readLocalState<number>('vault_epoch'),
+        pullCursor: readLocalState<number>('sync_pull_cursor') ?? 0,
+        serverHeadSeq: Number(headRow.m ?? 0),
+        pendingOutboxCount: Number(pendingOutbox ?? 0),
+        unresolvedConflictsCount: Number(unresolvedConflicts ?? 0),
+      };
+    }
 
     const referencedRows = snapshotDb
       .prepare(
@@ -167,6 +211,7 @@ export function createConsistentBackup(
     dbFile: 'memoflow.db',
     dbSha256: dbHash.sha256,
     dbSizeBytes: dbHash.sizeBytes,
+    syncMeta,
     counts,
     blobs: blobsManifest,
     missingBlobs,
@@ -265,13 +310,13 @@ export function restoreBackupToEmptyDir(
       );
     }
 
-    // Confirm restored blobs are marked present in local_blob_cache
+    // Confirm restored blobs are marked present in local_blob_cache (clear remote verification until re-verified against live epoch)
     restored.db.exec('BEGIN IMMEDIATE;');
     try {
       const stmt = restored.db.prepare(
-        `INSERT INTO local_blob_cache(sha256, local_present, remote_verified_at, last_accessed_at)
-         VALUES (?, 1, NULL, ?)
-         ON CONFLICT(sha256) DO UPDATE SET local_present = 1, last_accessed_at = excluded.last_accessed_at`,
+        `INSERT INTO local_blob_cache(sha256, local_present, remote_verified_at, last_accessed_at, remote_vault_id, remote_epoch)
+         VALUES (?, 1, NULL, ?, NULL, NULL)
+         ON CONFLICT(sha256) DO UPDATE SET local_present = 1, remote_verified_at = NULL, remote_vault_id = NULL, remote_epoch = NULL, last_accessed_at = excluded.last_accessed_at`,
       );
       const now = Date.now();
       for (const blob of manifest.blobs) {
@@ -293,6 +338,67 @@ export function restoreBackupToEmptyDir(
       foreignKeyViolations: fkc.length,
       elapsedMs: Date.now() - started,
     };
+  } finally {
+    restored.close();
+  }
+}
+
+export interface VpsRestoreResult extends RestoreResult {
+  vaultId: string;
+  previousEpoch: number;
+  newEpoch: number;
+}
+
+/**
+ * Restores a consistent VPS snapshot into an empty directory and atomically increments `vault_epoch`
+ * so reconnecting clients detect the server rollback/restore and reconcile safely without silent overwrite.
+ */
+export function restoreVpsBackupToEmptyDir(
+  backupDir: string,
+  targetDataDir: string,
+  migrationsDir?: string,
+): VpsRestoreResult {
+  const base = restoreBackupToEmptyDir(backupDir, targetDataDir, migrationsDir);
+  const restored = openMemoFlowDatabase({
+    dbPath: join(base.targetDataDir, 'memoflow.db'),
+    synchronous: 'FULL',
+    migrationsDir,
+  });
+  try {
+    restored.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const vRow = restored.db
+        .prepare(`SELECT value_json FROM local_state WHERE key = 'vault_id'`)
+        .get() as { value_json: string } | undefined;
+      const eRow = restored.db
+        .prepare(`SELECT value_json FROM local_state WHERE key = 'vault_epoch'`)
+        .get() as { value_json: string } | undefined;
+      const vaultId = vRow ? (JSON.parse(vRow.value_json) as string) : `vlt_restored_${Date.now()}`;
+      const previousEpoch = eRow ? Number(JSON.parse(eRow.value_json)) : 1;
+      const newEpoch = previousEpoch + 1;
+      restored.db
+        .prepare(
+          `INSERT INTO local_state(key, value_json) VALUES ('vault_id', ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+        )
+        .run(JSON.stringify(vaultId));
+      restored.db
+        .prepare(
+          `INSERT INTO local_state(key, value_json) VALUES ('vault_epoch', ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+        )
+        .run(JSON.stringify(newEpoch));
+      restored.db.exec('COMMIT;');
+      return {
+        ...base,
+        vaultId,
+        previousEpoch,
+        newEpoch,
+      };
+    } catch (err) {
+      restored.db.exec('ROLLBACK;');
+      throw err;
+    }
   } finally {
     restored.close();
   }

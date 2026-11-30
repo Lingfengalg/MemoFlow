@@ -15,7 +15,7 @@ test('Phase 0 SQLite probe: WAL, FULL, FK constraints, trigram >=3 & short-word 
       assert.equal(report.journalMode.toLowerCase(), 'wal');
       assert.equal(report.synchronous, 2); // FULL = 2
       assert.equal(report.foreignKeys, 1);
-      assert.equal(report.schemaVersion, 2);
+      assert.equal(report.schemaVersion, 3);
       assert.equal(report.trigramSupported, true);
       assert.equal(report.searchBackend, 'fts5_trigram');
       assert.equal(report.integrityCheck, 'ok');

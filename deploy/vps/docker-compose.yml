@@ -1,0 +1,25 @@
+services:
+  memoflow-sync:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+    container_name: memoflow-sync
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MEMOFLOW_DATA_DIR: /data
+      MEMOFLOW_SYNC_HOST: 0.0.0.0
+      MEMOFLOW_SYNC_PORT: 8787
+    ports:
+      # Bind strictly to loopback on the VPS host; terminate HTTPS TLS in Caddy/Nginx reverse proxy
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - memoflow_data:/data
+
+volumes:
+  memoflow_data:
+    driver: local
